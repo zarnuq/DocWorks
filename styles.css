@@ -908,6 +908,11 @@ img.docx-behind,
   border: 1px dashed #9ca3af;
 }
 
+/* An embedded object drawn as its saved picture is a picture, not a placeholder. */
+.pptx-kind-frame:has(> img) {
+  border: none;
+}
+
 .pptx-frame-label {
   font-size: 12px;
   color: #6b7280;

@@ -61,6 +61,7 @@ import type { ChartModel } from "../../domain/pptx/chart";
 import { renderChart } from "../pptx/chart-renderer";
 import { chartFormatForm, defaultChartFormat } from "../common/chart-form";
 import { IMAGE_MIME } from "../../core/utils/images";
+import { displayPicture } from "../../infrastructure/images/emf";
 import { newRangeName, normalizeSqref, ProtectedRange, protectedRangeAt, protectedRanges, setProtectedRange } from "../../domain/xlsx/protected-ranges";
 import { addSlicer, deleteSlicer, makeTable, moveSlicer, regionAround, setSlicerSelection, sheetSlicers, sheetTables, slicerItems, tableAt } from "../../domain/xlsx/slicers";
 
@@ -1247,7 +1248,8 @@ export class XlsxView extends FileView {
     void edits?.wb.pkg.media(path).then((bytes) => {
       if (this.edits !== edits) return;
       const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-      this.imageUrls.set(path, URL.createObjectURL(new Blob([bytes as BlobPart], { type: IMAGE_MIME[ext] ?? `image/${ext}` })));
+      const pic = displayPicture(bytes, path);
+      this.imageUrls.set(path, URL.createObjectURL(new Blob([(pic?.bytes ?? bytes) as BlobPart], { type: pic?.mime ?? IMAGE_MIME[ext] ?? `image/${ext}` })));
       this.grid?.schedule();
     }).catch(() => undefined);
     return null;
@@ -2661,7 +2663,8 @@ export class XlsxView extends FileView {
         try {
           const bytes = await this.wb.pkg.media(p.image);
           const ext = p.image.slice(p.image.lastIndexOf(".") + 1).toLowerCase();
-          this.imageUrls.set(p.image, URL.createObjectURL(new Blob([bytes as BlobPart], { type: IMAGE_MIME[ext] ?? `image/${ext}` })));
+          const pic = displayPicture(bytes, p.image);
+          this.imageUrls.set(p.image, URL.createObjectURL(new Blob([(pic?.bytes ?? bytes) as BlobPart], { type: pic?.mime ?? IMAGE_MIME[ext] ?? `image/${ext}` })));
         } catch { /* Keep unavailable images blank, as the grid does. */ }
       }));
       const painter = new Grid(createDiv(), {

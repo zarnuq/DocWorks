@@ -33,6 +33,80 @@ describe("bullet colour", () => {
   });
 });
 
+describe("symbol-font bullets", () => {
+  it("draws Wingdings / Symbol bullets as their Unicode look-alikes, keeping the stored character", () => {
+    const paras = readModel(body(
+      `<a:p><a:pPr><a:buFont typeface="Wingdings" pitchFamily="2" charset="2"/><a:buChar char="ü"/></a:pPr><a:r><a:t>a</a:t></a:r></a:p>` +
+      `<a:p><a:pPr><a:buFont typeface="Wingdings"/><a:buChar char="\uF0A7"/></a:pPr><a:r><a:t>b</a:t></a:r></a:p>` +
+      `<a:p><a:pPr><a:buFont typeface="Symbol"/><a:buChar char="·"/></a:pPr><a:r><a:t>c</a:t></a:r></a:p>` +
+      `<a:p><a:pPr><a:buFont typeface="Arial"/><a:buChar char="ü"/></a:pPr><a:r><a:t>d</a:t></a:r></a:p>` +
+      `<a:p><a:pPr><a:buFontTx/><a:buChar char="•"/></a:pPr><a:r><a:t>e</a:t></a:r></a:p>`), style);
+    expect(paras.map((p) => p.bullet)).toEqual(["ü", "\uF0A7", "·", "ü", "•"]);
+    expect(paras.map((p) => p.bulletFont ?? null)).toEqual(["Wingdings", "Wingdings", "Symbol", "Arial", null]);
+    const host = document.createElement("div");
+    renderParagraphs(host, paras, 2);
+    expect(Array.from(host.querySelectorAll("p")).map((p) => p.dataset.label)).toEqual(["✓", "▪", "•", "ü", "•"]);
+    // What's stored is untouched: reading the rendered text back gives the original characters.
+    expect(readParagraphs(host, 2, () => paras[0].defaults).map((p) => p.bullet)).toEqual(["ü", "\uF0A7", "·", "ü", "•"]);
+  });
+});
+
+describe("symbol-font bullets: inheritance and writing", () => {
+  const master = xml(`<a:lstStyle xmlns:a="${A}"><a:lvl1pPr><a:buFont typeface="Wingdings"/><a:buChar char="§"/></a:lvl1pPr>` +
+    `<a:lvl2pPr><a:buFont typeface="Symbol"/><a:buChar char="·"/></a:lvl2pPr></a:lstStyle>`);
+  const inherited: TextStyle = { ...style, chain: [master] };
+
+  it("takes the bullet font from the master's level when the paragraph has none", () => {
+    const paras = readModel(body(`<a:p><a:r><a:t>a</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:t>b</a:t></a:r></a:p>`), inherited);
+    expect(paras.map((p) => [p.bullet, p.bulletFont])).toEqual([["§", "Wingdings"], ["·", "Symbol"]]);
+    const host = document.createElement("div");
+    renderParagraphs(host, paras, 2);
+    expect(Array.from(host.querySelectorAll("p")).map((p) => p.dataset.label)).toEqual(["▪", "•"]);
+  });
+
+  it("a paragraph's own buFont or buFontTx wins over the master's", () => {
+    const paras = readModel(body(
+      `<a:p><a:pPr><a:buFont typeface="Arial"/></a:pPr><a:r><a:t>a</a:t></a:r></a:p>` +
+      `<a:p><a:pPr><a:buFontTx/></a:pPr><a:r><a:t>b</a:t></a:r></a:p>`), inherited);
+    expect(paras.map((p) => p.bulletFont)).toEqual(["Arial", null]);
+    const host = document.createElement("div");
+    renderParagraphs(host, paras, 2);
+    expect(Array.from(host.querySelectorAll("p")).map((p) => p.dataset.label)).toEqual(["§", "§"]);
+  });
+
+  it("keeps the mapped label when typing refreshes the marks", () => {
+    const paras = readModel(body(`<a:p><a:pPr><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>a</a:t></a:r></a:p>`), style);
+    const host = document.createElement("div");
+    renderParagraphs(host, paras, 2);
+    host.querySelector("p")!.textContent = "changed";
+    refreshMarks(host);
+    expect(host.querySelector("p")!.dataset.label).toBe("✓");
+  });
+
+  it("a symbol bullet switched to numbering is labelled as a number", () => {
+    const paras = readModel(body(`<a:p><a:pPr><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>a</a:t></a:r></a:p>`), style);
+    const host = document.createElement("div");
+    renderParagraphs(host, paras, 2);
+    host.querySelector("p")!.dataset.bullet = "#arabicPeriod";
+    refreshMarks(host);
+    expect(host.querySelector("p")!.dataset.label).toBe("1.");
+  });
+
+  it("writing the text back unchanged leaves buFont and buChar as stored", async () => {
+    const { model } = await textBox();
+    const t = model().text!;
+    const run = t.paras[0].runs[0];
+    writeParagraphs(t, [{ align: "l", lvl: 0, bullet: "ü", runs: [run] }]);
+    const pPr = t.el.getElementsByTagNameNS(A, "pPr")[0];
+    pPr.insertBefore(t.el.ownerDocument.createElementNS(A, "a:buFont"), pPr.getElementsByTagNameNS(A, "buChar")[0]).setAttribute("typeface", "Wingdings");
+    const before = new XMLSerializer().serializeToString(t.el);
+    const again = model().text!;
+    expect(again.paras[0].bulletFont).toBe("Wingdings");
+    writeParagraphs(again, again.paras.map((p) => ({ ...p })));
+    expect(new XMLSerializer().serializeToString(again.el)).toBe(before);
+  });
+});
+
 describe("numbered lists", () => {
   it("reads buAutoNum as a numbering scheme with its start", () => {
     const [p] = readModel(body(`<a:p><a:pPr><a:buAutoNum type="alphaLcParenR" startAt="3"/></a:pPr><a:r><a:t>x</a:t></a:r></a:p>`), style);

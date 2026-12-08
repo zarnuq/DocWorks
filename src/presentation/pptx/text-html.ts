@@ -11,6 +11,7 @@
  */
 import type { Align, Para, Run, RunProps, Spacing } from "../../domain/pptx/slide-model";
 import { letterNumber, romanNumber } from "../../core/utils/numbering";
+import { symbolGlyph } from "../../core/utils/symbol-fonts";
 import type { ParaInput } from "../../domain/pptx/slide-edit";
 import { fontStack, letterSpacing } from "./text-fit";
 import { EMU_PER_PT } from "../../core/utils/xml";
@@ -97,6 +98,7 @@ export function renderParagraphs(
     const p = host.createEl("p");
     p.dataset.lvl = String(para.lvl);
     if (para.bullet) p.dataset.bullet = para.bullet;
+    if (para.bulletFont) p.dataset.bulletFont = para.bulletFont;
     p.style.textAlign = CSS_ALIGN[para.align];
     // Hanging indent: wrapped lines start at marL, the first line (bullet) at marL + indent.
     p.style.paddingLeft = `${para.marL * pxPerEmu}px`;
@@ -182,7 +184,7 @@ export function refreshMarks(host: HTMLElement): void {
     const auto = /^#(\w+)(?:@(\d+))?$/.exec(bullet);
     if (!auto) {
       counters[lvl] = null;
-      if (bullet) p.dataset.label = bullet;
+      if (bullet) p.dataset.label = symbolGlyph(bullet, p.dataset.bulletFont);
       else delete p.dataset.label;
       continue;
     }

@@ -88,7 +88,6 @@ export const SLIDES_SHORTCUTS: ShortcutSection[] = [
     ["Presenter view", "P"],
     ["Laser pointer", "L"],
     ["Pen", "Ctrl+P"],
-    ["Erase ink on the slide", "E"],
     ["Stop presenting (with a pen or pointer: put it down)", "Esc"],
   ]],
 ];

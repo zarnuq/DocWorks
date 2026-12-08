@@ -720,7 +720,7 @@ def test_docx_line_numbers():
 
 
 def test_pptx_laser_and_pen():
-    """In the slideshow: L shows the laser dot at the mouse, Ctrl+P draws ink with a drag, E erases it, Esc twice ends."""
+    """In the slideshow: L shows the laser dot at the mouse, Ctrl+P draws ink with a drag, E erases nothing, Esc twice ends."""
     open_file(f'{RUN}/sample.pptx', 'doc-works-pptx-view')
     click_el(by_text('.workspace-leaf.mod-active button', '▶ Present'), 'Present button')
     wait(lambda: ev('document.querySelector(".dw-show .dw-show-slide .pptx-slide") ? 1 : 0'), 'slideshow open')
@@ -745,7 +745,7 @@ def test_pptx_laser_and_pen():
     assert count == 1, count
     shot('pptx-pen')
     desk('key', 'e')
-    wait(lambda: ev('document.querySelector(".dw-show-ink") ? 0 : 1'), 'ink erased')
+    assert ev('document.querySelectorAll(".dw-show-ink path").length') == 1, 'E erased the ink'
     desk('key', 'Escape')
     wait(lambda: ev('document.querySelector(".dw-show.is-pen") ? 0 : 1'), 'pen put down')
     assert ev('document.querySelector(".dw-show") ? 1 : 0'), 'first Escape ended the show'

@@ -8,6 +8,7 @@ import { App, Component, Plugin, TFile } from "obsidian";
 import { EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { IMAGE_MIME } from "../../core/utils/images";
+import { displayPicture } from "../../infrastructure/images/emf";
 import { readDocx } from "../../domain/docx/docx-reader";
 import { headingSection } from "../../domain/docx/headings";
 import type { Node as PMNode } from "prosemirror-model";
@@ -89,7 +90,8 @@ export function slideIndex(subpath: string, count: number): number {
 
 const blobUrl = (bytes: Uint8Array, path: string) => {
   const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-  return URL.createObjectURL(new Blob([bytes as BlobPart], { type: IMAGE_MIME[ext] ?? `image/${ext}` }));
+  const pic = displayPicture(bytes, path);
+  return URL.createObjectURL(new Blob([(pic?.bytes ?? bytes) as BlobPart], { type: pic?.mime ?? `image/${ext}` }));
 };
 
 /** Told the link subpath of what the embed now shows ("#3", "#Sheet"), so opening the file goes there. */
@@ -99,7 +101,7 @@ type OnPlace = (subpath: string) => void;
 export async function renderPptxEmbed(el: HTMLElement, bytes: ArrayBuffer | Uint8Array, subpath: string, onPlace?: OnPlace): Promise<() => void> {
   const doc = await PptxDocument.load(bytes);
   const urls = new Map<string, string>();
-  for (const path of doc.mediaPaths()) if (IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()]) urls.set(path, blobUrl(await doc.media(path), path));
+  for (const path of doc.mediaPaths()) if (/\.emf$/i.test(path) || IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()]) urls.set(path, blobUrl(await doc.media(path), path));
   const fonts = await loadEmbeddedFonts(await doc.embeddedFonts(), eotToTtf).catch(() => ({ unload: () => undefined }));
   const count = doc.slides().length;
   let index = slideIndex(subpath, count);

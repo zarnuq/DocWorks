@@ -38,6 +38,7 @@ import { ArrangeControl, buildArrangePanel, buildShapePanel, buildSlidePanel, DA
 import { alignRects, Alignment, Clip, copyItems, distributeRects, groupItems, itemRect, pasteItems, setItemRect, snapRect, topLevel, ungroupItem } from "../../domain/pptx/arrange";
 import { History } from "../../core/utils/history";
 import { IMAGE_MIME } from "../../core/utils/images";
+import { displayPicture } from "../../infrastructure/images/emf";
 import { pickImage } from "../common/images";
 import { findSlideMatches, SlideSearchMatch, replaceAll, replaceMatch } from "../../domain/pptx/find";
 import { showFindPreview } from "../common/find-preview";
@@ -593,10 +594,12 @@ export class PptxView extends FileView {
 
   private async loadMedia(): Promise<void> {
     for (const path of this.doc!.mediaPaths()) {
-      const mime = IMAGE_MIME[extOf(path)] ?? MEDIA_MIME[extOf(path)];
+      const mime = IMAGE_MIME[extOf(path)] ?? MEDIA_MIME[extOf(path)] ?? (extOf(path) === "emf" ? "image/svg+xml" : undefined);
       if (!mime || this.imageUrls.has(path)) continue;
       const bytes = await this.doc!.media(path);
-      this.imageUrls.set(path, URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime })));
+      // EMF pictures (embedded objects' previews) are drawn as SVG; audio and video keep their bytes.
+      const pic = MEDIA_MIME[extOf(path)] ? { mime, bytes } : displayPicture(bytes, path);
+      if (pic) this.imageUrls.set(path, URL.createObjectURL(new Blob([pic.bytes as BlobPart], { type: pic.mime })));
     }
   }
 

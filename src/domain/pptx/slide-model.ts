@@ -60,6 +60,8 @@ export interface Para {
   bullet: string | null;
   /** a:buClr; null (or missing) when the bullet takes the first run's colour, as PowerPoint draws it. */
   bulletColor?: string | null;
+  /** a:buFont typeface; null (or missing) when the bullet takes the text's font. Symbol fonts are drawn by `symbolGlyph`. */
+  bulletFont?: string | null;
   /** EMU */
   marL: number;
   indent: number;
@@ -222,6 +224,7 @@ interface ResolvedLevel {
   indent: number;
   bullet: string | null;
   bulletColor: string | null;
+  bulletFont: string | null;
   lnSpc: Spacing | null;
   spcBef: Spacing | null;
   spcAft: Spacing | null;
@@ -237,6 +240,7 @@ export function resolveLevel(style: TextStyle, lvl: number, pPr: Element | null 
   let indent: number | null = null;
   let bullet: string | null | undefined;
   let bulletColor: string | null | undefined;
+  let bulletFont: string | null | undefined;
   const spacing: Record<"lnSpc" | "spcBef" | "spcAft", Spacing | null> = { lnSpc: null, spcBef: null, spcAft: null };
   const props: Partial<RunProps> = {};
 
@@ -259,6 +263,10 @@ export function resolveLevel(style: TextStyle, lvl: number, pPr: Element | null 
       if (kid(l, "buClrTx", NS.a)) bulletColor = null;
       else if (kid(l, "buClr", NS.a)) bulletColor = resolveColor(kid(l, "buClr", NS.a), style.colors);
     }
+    if (bulletFont === undefined) {
+      if (kid(l, "buFontTx", NS.a)) bulletFont = null;
+      else if (kid(l, "buFont", NS.a)) bulletFont = kid(l, "buFont", NS.a)!.getAttribute("typeface");
+    }
     for (const key of ["lnSpc", "spcBef", "spcAft"] as const) spacing[key] ??= readSpacing(kid(l, key, NS.a));
     mergeRunProps(props, kid(l, "defRPr", NS.a), style);
   });
@@ -270,6 +278,7 @@ export function resolveLevel(style: TextStyle, lvl: number, pPr: Element | null 
     indent: indent ?? 0,
     bullet: bullet ?? null,
     bulletColor: bulletColor ?? null,
+    bulletFont: bulletFont ?? null,
     ...spacing,
     defaults: {
       b: props.b ?? false,
@@ -691,6 +700,14 @@ class SlideParser {
       if (path && chart) model.chart = { path, type: Array.from(chart.getElementsByTagNameNS(CHART_NS,"plotArea")[0]?.children??[]).find(e=>e.localName.endsWith("Chart"))?.localName ?? "unknown", data: chartData(chart), format: readChartFormat(chart, this.colors), palette: chartPalette(this.colors) };
       const styles = this.doc.xml(this.doc.relOfType("ppt/presentation.xml", "tableStyles") ?? "");
       model.table = tbl ? readTable(tbl, styles, this.colors) : null;
+      // An embedded object (Visio, Equation Editor...): drawn as the picture Office saved with it, from whichever
+      // branch of its mc:AlternateContent has one (the Fallback in 2010-style files).
+      if (!tbl && !model.chart) {
+        for (const ole of Array.from(el.getElementsByTagNameNS(NS.p, "oleObj"))) {
+          model.image = this.blipImage(part, kid(kid(kid(ole, "pic", NS.p), "blipFill", NS.p), "blip", NS.a));
+          if (model.image) break;
+        }
+      }
       model.fill = null;
       model.line = null;
       return model;

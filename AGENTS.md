@@ -76,7 +76,7 @@ Unreleased (2026-11-14, more on 2026-11-16):
   Fallback (our text fallback for edited / new ones). Compare doesn't track formatting-only changes and drops
   pictures, links, notes and list numbering from inserted content. GUI tests for all five in `scripts/gui-test.py`.
 - Added 2026-11-21 (later): Tools › Line numbers (Google's choices; Word's Layout › Line Numbers in the Office
-  layout), Insert › Building blocks (also in the @ menu), slideshow laser pointer / pen / erase, Data › Protected
+  layout), Insert › Building blocks (also in the @ menu), slideshow laser pointer / pen, Data › Protected
   sheets and ranges (warning mode, the owner's choice: Excel ignores x:protectedRanges unless the sheet is
   protected, where they mean ranges left editable), Data › Named functions (Excel LAMBDA names), Data › Add a slicer
   (table slicers; makes the range a table first when asked). GUI tests for all six in `scripts/gui-test.py`.

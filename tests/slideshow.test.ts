@@ -377,13 +377,77 @@ describe("laser pointer and pen", () => {
     expect(overlay().querySelectorAll(".dw-show-current .dw-show-ink path")).toHaveLength(1);
   });
 
-  it("E erases the slide's ink", () => {
+  it("E doesn't erase anything (there's no erase)", () => {
     keyWith("p", { ctrlKey: true });
     pointer("pointerdown", 10, 10);
     pointer("pointerup", 10, 10);
-    expect(stage().querySelector(".dw-show-ink")).not.toBeNull();
     keyWith("e");
-    expect(stage().querySelector(".dw-show-ink")).toBeNull();
+    expect(stage().querySelector(".dw-show-ink")).not.toBeNull();
+  });
+
+  it("the tools bar shows when the show opens, so it can be found", () => {
+    expect(overlay().classList.contains("is-pointing")).toBe(true);
+  });
+
+  it("the tools bar hides after a moment and comes back when the mouse moves", () => {
+    show.close();
+    document.body.innerHTML = "";
+    vi.useFakeTimers();
+    try {
+      show = new Slideshow(deck(), 0, () => undefined);
+      show.open();
+      expect(overlay().classList.contains("is-pointing")).toBe(true);
+      vi.advanceTimersByTime(2600);
+      expect(overlay().classList.contains("is-pointing")).toBe(false);
+      pointer("pointermove", 10, 10);
+      expect(overlay().classList.contains("is-pointing")).toBe(true);
+      // Moving again restarts the wait rather than hiding it on the first timer.
+      vi.advanceTimersByTime(2000);
+      pointer("pointermove", 20, 20);
+      vi.advanceTimersByTime(2000);
+      expect(overlay().classList.contains("is-pointing")).toBe(true);
+    } finally {
+      show.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("E with nothing drawn does nothing: no tool, same slide, show still open", () => {
+    keyWith("e");
+    keyWith("E");
+    expect(show.tool).toBe("none");
+    expect(show.index).toBe(0);
+    expect(document.querySelector(".dw-show")).not.toBeNull();
+    expect(stage()).not.toBeNull();
+  });
+
+  it("E leaves the slide's shapes alone", () => {
+    const before = stage().innerHTML;
+    keyWith("e");
+    expect(stage().innerHTML).toBe(before);
+  });
+
+  it("the Laser button turns the laser on, a second press puts it down, and the bar marks it", () => {
+    const laser = overlay().querySelector<HTMLButtonElement>('.dw-show-tools button[data-tool="laser"]')!;
+    laser.click();
+    expect(show.tool).toBe("laser");
+    expect(laser.classList.contains("is-active")).toBe(true);
+    laser.click();
+    expect(show.tool).toBe("none");
+    expect(laser.classList.contains("is-active")).toBe(false);
+    expect(show.index).toBe(0);
+  });
+
+  it("keys handled by the show don't reach the editor behind it", () => {
+    const seen: string[] = [];
+    const spy = (e: KeyboardEvent) => { if (!e.defaultPrevented) seen.push(e.key); };
+    document.body.addEventListener("keydown", spy);
+    try {
+      for (const k of ["l", "ArrowRight", "ArrowLeft", "Escape"]) keyWith(k, { cancelable: true });
+    } finally {
+      document.body.removeEventListener("keydown", spy);
+    }
+    expect(seen).toEqual([]);
   });
 
   it("a stroke outside the slide isn't started", () => {
@@ -401,9 +465,9 @@ describe("laser pointer and pen", () => {
     expect(document.querySelector(".dw-show")).toBeNull();
   });
 
-  it("the tools bar has Laser, Pen and Erase; the active tool is marked", () => {
+  it("the tools bar has Laser and Pen; the active tool is marked", () => {
     const buttons = () => Array.from(overlay().querySelectorAll<HTMLButtonElement>(".dw-show-tools button"));
-    expect(buttons().map((b) => b.textContent)).toEqual(["Laser", "Pen", "Erase"]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["Laser", "Pen"]);
     buttons()[1].click();
     expect(show.tool).toBe("pen");
     expect(show.index).toBe(0);

@@ -89,6 +89,7 @@ export class Slideshow {
     o.addEventListener("pointerdown", this.onPointerDown);
     o.addEventListener("pointerup", this.onPointerUp);
     o.addEventListener("wheel", (e) => (e.deltaY > 0 ? this.next() : this.prev()), { passive: true });
+    this.showTools();
     document.addEventListener("fullscreenchange", this.onFullscreenChange);
     window.addEventListener("resize", this.redraw);
     this.timer = window.setInterval(this.tick, 1000);
@@ -227,7 +228,6 @@ export class Slideshow {
       e.stopPropagation();
       this.setTool(this.tool === "pen" ? "none" : "pen");
     }
-    else if (k === "e" || k === "E") this.eraseInk();
     else if (k === "p" || k === "P") {
       this.presenter = !this.presenter;
       this.redraw();
@@ -250,12 +250,6 @@ export class Slideshow {
     o.querySelectorAll<HTMLElement>(".dw-show-tools button[data-tool]").forEach((b) => b.classList.toggle("is-active", b.dataset.tool === tool));
   }
 
-  /** E: the current slide's ink goes. */
-  eraseInk(): void {
-    this.ink.delete(this.index);
-    this.drawInk();
-  }
-
   /** The slide as drawn in the current stage (null on the end screen). */
   private slideBox(): DOMRect | null {
     const slide = this.stage?.querySelector<HTMLElement>(":scope > .pptx-slide:not(.dw-show-leaving)") ?? this.stage;
@@ -263,13 +257,20 @@ export class Slideshow {
     return r && r.width && r.height ? r : null;
   }
 
+  /** The tools bar (Laser, Pen) for a moment: on opening, so it can be found, and on every mouse move. */
+  private showTools(): void {
+    const o = this.overlay;
+    if (!o) return;
+    o.classList.add("is-pointing");
+    if (this.pointingTimer) window.clearTimeout(this.pointingTimer);
+    this.pointingTimer = window.setTimeout(() => o.classList.remove("is-pointing"), 2500);
+  }
+
   private onPointerMove = (e: PointerEvent) => {
     const o = this.overlay;
     if (!o) return;
     // Moving the mouse shows the pointer and the tools for a moment.
-    o.classList.add("is-pointing");
-    if (this.pointingTimer) window.clearTimeout(this.pointingTimer);
-    this.pointingTimer = window.setTimeout(() => o.classList.remove("is-pointing"), 2500);
+    this.showTools();
     const dot = o.querySelector<HTMLElement>(".dw-show-laser");
     dot?.setCssProps({ "--dw-laser-x": `${e.clientX}px`, "--dw-laser-y": `${e.clientY}px` });
     if (this.drawing) {
@@ -334,7 +335,6 @@ export class Slideshow {
     };
     button("Laser", "Laser pointer (L)", () => this.setTool(this.tool === "laser" ? "none" : "laser"), "laser");
     button("Pen", "Pen (Ctrl+P)", () => this.setTool(this.tool === "pen" ? "none" : "pen"), "pen");
-    button("Erase", "Erase ink on this slide (E)", () => this.eraseInk());
     this.setTool(this.tool);
   }
 

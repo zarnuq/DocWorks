@@ -5,6 +5,7 @@
  */
 import { App, Component, MarkdownRenderer, TFile } from "obsidian";
 import { IMAGE_MIME } from "../../core/utils/images";
+import { displayPicture } from "../../infrastructure/images/emf";
 import { docxToMarkdown } from "../../domain/docx/to-markdown";
 import { parseSlide } from "../../domain/pptx/slide-model";
 import { rangeRows } from "../../domain/xlsx/csv";
@@ -60,8 +61,9 @@ async function slidePicture(bytes: ArrayBuffer, subpath: string, name: string, p
   const index = slideIndex(subpath, doc.slides().length);
   const urls = new Map<string, string>();
   for (const path of doc.mediaPaths()) {
-    const type = IMAGE_MIME[path.slice(path.lastIndexOf(".") + 1).toLowerCase()];
-    if (type) urls.set(path, URL.createObjectURL(new Blob([(await doc.media(path)) as BlobPart], { type })));
+    const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+    const pic = IMAGE_MIME[ext] || ext === "emf" ? displayPicture(await doc.media(path), path) : null;
+    if (pic) urls.set(path, URL.createObjectURL(new Blob([pic.bytes as BlobPart], { type: pic.mime })));
   }
   const fonts = await loadEmbeddedFonts(await doc.embeddedFonts(), eotToTtf).catch(() => ({ unload: () => undefined }));
   try {

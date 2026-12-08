@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { NS, insertInOrder, kid } from "../../core/utils/xml";
 import { IMAGE_MIME } from "../../core/utils/images";
+import { displayPicture } from "../images/emf";
 import { OoxmlPackage, parseXml, relsPathOf } from "../ooxml/ooxml-package";
 import { wVal } from "../../domain/docx/docx-reader";
 import { numberingLevel } from "../../domain/docx/docx-styles";
@@ -175,9 +176,11 @@ export class DocxDocument extends OoxmlPackage {
   async imageUrls(part = this.mainPath): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     for (const rel of this.rels(part)) {
-      const mime = IMAGE_MIME[rel.target.split(".").pop()?.toLowerCase() ?? ""];
-      if (rel.type !== "image" || rel.external || !mime || !this.zip.file(rel.target)) continue;
-      out.set(rel.id, `data:${mime};base64,${bytesToBase64(await this.media(rel.target))}`);
+      const ext = rel.target.split(".").pop()?.toLowerCase() ?? "";
+      if (rel.type !== "image" || rel.external || !(IMAGE_MIME[ext] || ext === "emf") || !this.zip.file(rel.target)) continue;
+      // EMF (Visio drawings, object previews) is drawn as SVG.
+      const pic = displayPicture(await this.media(rel.target), rel.target);
+      if (pic) out.set(rel.id, `data:${pic.mime};base64,${bytesToBase64(pic.bytes)}`);
     }
     return out;
   }
