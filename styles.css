@@ -4023,3 +4023,10 @@ textarea.pptx-notes {
   border-color: #8ab4f8;
   color: #202124;
 }
+
+/* Caret-anchored Obsidian note suggestions, shared by all Office editors. */
+.dw-wiki-suggest { position: fixed; z-index: 10000; min-width: 240px; max-width: min(420px, 90vw); max-height: 250px; overflow-y: auto; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); box-shadow: var(--shadow-s); }
+.dw-wiki-suggest .suggestion-item { cursor: pointer; }
+.dw-wiki-suggest .suggestion-item.is-selected { background: var(--background-modifier-hover); }
+.dw-wiki-suggest small { display: block; color: var(--text-muted); overflow-wrap: anywhere; }
+.docx-link[href^="obsidian://open?"], .pptx-link[data-link^="obsidian://open?"] { color: var(--link-color); text-decoration: underline; cursor: pointer; }

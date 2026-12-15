@@ -1,3 +1,4 @@
+import { attachWikiInput, makeWikiLink, wikiSuffix, openVaultLink, vaultLinkDialog, vaultTarget } from "../common/vault-links";
 import { insertPivot, Pivot, pivotAt, pivotItems, readPivots, refreshPivot } from "../../domain/xlsx/pivot";
 import { formulaSparklines, readSparklines, Sparkline } from "../../domain/xlsx/sparklines";
 import { addComment, commentsOf, editComment, removeThread, resolveThread, CommentThread } from "../../domain/xlsx/comments";
@@ -324,7 +325,11 @@ export class XlsxView extends FileView {
       pictures: () => this.pictures(),
       imageUrl: (path) => this.imageUrl(path),
       conditional: (row, col) => this.withLink(row, col, this.conditional(this.sheet, row, col)),
-      openLink: (row, col) => this.openLink(row, col),
+      openLink: (row, col, vaultOnly) => this.openLink(row, col, vaultOnly),
+      isVaultLink: (row, col) => {
+        const href = this.links().get(cellName(row, col));
+        return !!href && /^obsidian:\/\/open\?/i.test(href) && !!vaultTarget(href, this.app.vault.getName());
+      },
       editLink: () => void this.editLink(),
       sparklines: () => this.sparklines(this.sheet),
       dropdown: (row, col) => validationAt(this.sheet, row, col)?.type === "list",
@@ -349,6 +354,7 @@ export class XlsxView extends FileView {
       const next = SHEET_ZOOMS[current - Math.sign(event.deltaY)];
       if (next) this.setZoom(next);
     }, { passive: false });
+    attachWikiInput(this.app, this.grid.input, () => this.file?.path ?? "", () => { if (this.grid?.commitEdit()) this.grid.focusGrid(); });
     this.grid.readOnly = this.grid.input.readOnly = this.formulaInput.readOnly = this.settings.readOnly;
     if (this.savedZoom() !== "1") this.grid.setZoom(Number(this.savedZoom()));
     const bottom = this.contentEl.createDiv({ cls: "xlsx-bottom" });
@@ -547,9 +553,11 @@ export class XlsxView extends FileView {
   }
 
   /** Ctrl+click: a web address opens in the browser, a place in the workbook is shown. */
-  private openLink(row: number, col: number): boolean {
+  private openLink(row: number, col: number, vaultOnly = false): boolean {
     const link = this.links().get(cellName(row, col));
     if (!link) return false;
+    if (openVaultLink(this.app, this.file?.path ?? "", link)) return true;
+    if (vaultOnly) return false;
     if (!link.startsWith("#")) {
       window.open(link);
       return true;
@@ -569,12 +577,18 @@ export class XlsxView extends FileView {
     if (!this.grid || !this.edits) return;
     const { row, col } = this.grid.active;
     const ref = cellName(row, col);
-    const url = await promptText(this.app, "Link address (empty removes the link)", this.links().get(ref) ?? "https://");
-    if (url === null || !this.edits) return;
-    const href = url.trim() && url.trim() !== "https://" ? url.trim() : null;
+    if (this.settings.readOnly) return;
+    const file = this.file, sheetPath = this.sheet.ref.path;
+    const result = await vaultLinkDialog(this.app, file?.path ?? "", this.links().get(ref) ?? "");
+    if (result === undefined || !this.edits || this.file !== file || this.sheet.ref.path !== sheetPath) return;
+    const href = result?.href ?? null;
     const cell = this.sheet.at(row, col);
-    if (href && (!cell || cell.value === null || cell.value === "")) this.change(() => this.edits!.input(this.sheet, row, col, href));
-    this.change(() => this.edits!.structural(() => setLink(this.edits!.wb.pkg, this.sheet.ref.path, ref, href)));
+    const empty = !cell || cell.value === null || cell.value === "";
+    this.change(() => {
+      this.checkProtected([{sheet: this.sheet, row, col}]);
+      this.edits!.structural(() => setLink(this.edits!.wb.pkg, sheetPath, ref, href),
+        () => { if (href && empty) this.edits!.input(this.edits!.wb.sheets.find(s => s.ref.path === sheetPath)!, row, col, "'" + (result?.label ?? href)); });
+    });
     this.grid.render();
   }
 
@@ -589,17 +603,32 @@ export class XlsxView extends FileView {
 
   private commit(row: number, col: number, raw: string): boolean {
     const sheet = this.sheet;
+    const token = wikiSuffix(raw);
+    const wiki = token?.complete && token.start === 0 ? makeWikiLink(this.app, this.file?.path ?? "", token.query) : null;
+    const existing = this.links().get(cellName(row, col));
+    const oldWiki = existing && /^obsidian:\/\/open\?/i.test(existing) && vaultTarget(existing, this.app.vault.getName());
+    const rawValue = wiki ? "'" + wiki.label : raw;
     const rule = validationAt(sheet, row, col);
     if (rule?.reject && !raw.startsWith("=") && rule.type !== "custom") {
       // Refused before it's written: the editor stays open, as in Sheets.
-      if (!checkValue(rule, parseInput(raw, this.wb.date1904).value, sheet, row, col, this.evaluator(sheet))) {
+      if (!checkValue(rule, parseInput(rawValue, this.wb.date1904).value, sheet, row, col, this.evaluator(sheet))) {
         new Notice(this.invalidMessage(rule));
         return false;
       }
     }
-    if (!this.change(() => this.edits!.input(sheet, row, col, raw))) return false;
+    if (!this.change(() => {
+      if (!wiki && !oldWiki) return this.edits!.input(sheet, row, col, raw);
+      // A linked cell is a native hyperlink, and its displayed value is edited in the same undo step.
+      const path = sheet.ref.path;
+      const value = sheet.at(row,col)?.value;
+      const sameValue = raw === (typeof value === "object" && value !== null ? value.error : String(value ?? ""));
+      const next = wiki?.href ?? (sameValue ? existing! : null);
+      this.checkProtected([{sheet,row,col}]);
+      this.edits!.structural(() => setLink(this.edits!.wb.pkg, path, cellName(row,col), next),
+        () => this.edits!.input(this.edits!.wb.sheets.find(s => s.ref.path === path)!, row, col, !wiki && sameValue ? "'" + raw : rawValue));
+    })) return false;
     // A custom formula (or a formula's result) can only be checked once the value is in place.
-    if (rule?.reject && (raw.startsWith("=") || rule.type === "custom") && !checkValue(rule, sheet.at(row, col)?.value ?? null, sheet, row, col, this.evaluator(sheet))) {
+    if (rule?.reject && (raw.startsWith("=") || rule.type === "custom") && !checkValue(rule, this.sheet.at(row, col)?.value ?? null, this.sheet, row, col, this.evaluator(this.sheet))) {
       this.undo();
       new Notice(this.invalidMessage(rule));
       return false;
@@ -2136,6 +2165,7 @@ export class XlsxView extends FileView {
     this.nameBox.addEventListener("focus", () => this.nameBox.select());
     bar.createSpan({ cls: "xlsx-fx", text: "fx" });
     this.formulaInput = bar.createEl("textarea", { cls: "xlsx-formula-input", attr: { rows: "1", "aria-label": "Formula bar", spellcheck: "false" } });
+    attachWikiInput(this.app, this.formulaInput, () => this.file?.path ?? "", () => { if (this.grid?.commitEdit()) this.grid.focusGrid(); });
     this.formulaInput.addEventListener("input", () => this.grid?.setEditText(this.formulaInput.value));
     this.formulaInput.addEventListener("focus", () => {
       if (this.grid && !this.grid.edit) this.grid.setEditText(this.formulaInput.value);

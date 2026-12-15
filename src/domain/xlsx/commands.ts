@@ -1,4 +1,4 @@
-import { assertAction, isProtected } from "./protection";
+import { assertAction, assertCell, isProtected } from "./protection";
 /*
  * Edits as undoable transactions. While one runs, the workbook journals each cell element before it changes (and
  * whole parts for structural edits); undo puts those back and recalculates. Shared strings and style records are
@@ -9,9 +9,10 @@ import { parseXml } from "../../infrastructure/ooxml/ooxml-package";
 import { Calc, Change } from "./calculation";
 import { parseFormula, tokenize, translateFormula } from "./formula";
 import { parseInput, Scalar } from "./number-format";
-import { Rect } from "./references";
+import { contains, parseCellRef, Rect } from "./references";
+import { linksOf, setLink } from "./links";
 import { StyleChange } from "./styles";
-import { Journal, RowHeightAttributes, Sheet, Workbook } from "./workbook-model";
+import { Cell, Journal, RowHeightAttributes, Sheet, Workbook } from "./workbook-model";
 
 interface Saved {
   sheet: Sheet;
@@ -267,17 +268,43 @@ export class Edits {
     this.write(sheet, row, col, this.inputOf(sheet, row, col, raw));
   }
 
-  /** Delete contents (values and formulas) in a range, keeping formatting. */
+  /** Delete contents (values, formulas and hyperlinks) in a range, keeping formatting. */
   clear(sheet: Sheet, r: Rect): void {
-    this.run(() => {
+    const path = sheet.ref.path;
+    const linked = [...linksOf(this.wb.pkg, path).keys()].flatMap(ref => {
+      const pos = parseCellRef(ref);
+      return pos && contains(r, pos.row, pos.col) ? [{ ref, row: pos.row, col: pos.col }] : [];
+    });
+    const clearable = (c: Cell) => {
+      if (c.value === null && c.formula === undefined) return false;
+      return !(c.array && (c.array.r1 !== c.row || c.array.c1 !== c.col) && !(c.array.r1 >= r.r1 && c.array.c1 >= r.c1));
+    };
+    const clearValues = (s: Sheet): Change[] => {
       const changes: Change[] = [];
-      for (const c of sheet.cellsIn(r)) {
-        if (c.value === null && c.formula === undefined) continue;
-        if (c.array && (c.array.r1 !== c.row || c.array.c1 !== c.col) && !(c.array.r1 >= r.r1 && c.array.c1 >= r.c1)) continue;
-        changes.push({ sheet, row: c.row, col: c.col });
-        sheet.setCell(c.row, c.col, { value: null, formula: null });
+      for (const c of s.cellsIn(r)) {
+        if (!clearable(c)) continue;
+        changes.push({ sheet: s, row: c.row, col: c.col });
+        s.setCell(c.row, c.col, { value: null, formula: null });
       }
       return changes;
+    };
+    if (!linked.length) {
+      this.run(() => clearValues(sheet));
+      return;
+    }
+    // Hyperlinks live outside sheetData, so journal the worksheet and its relationships together.
+    // Structural transactions bypass beforeCommit; check warning ranges and locked link cells first.
+    for (const { row, col } of linked) assertCell(sheet, row, col);
+    this.beforeCommit?.([...sheet.cellsIn(r).filter(clearable), ...linked].map(({ row, col }) => ({ sheet, row, col })));
+    this.structural(() => {
+      for (const { ref } of linked) setLink(this.wb.pkg, path, ref, null);
+    }, () => {
+      const s = this.wb.sheets.find(x => x.ref.path === path)!;
+      const changes = clearValues(s);
+      if (changes.length) {
+        this.calc.recalc(changes);
+        this.onCellsChanged?.(changes);
+      }
     });
   }
 

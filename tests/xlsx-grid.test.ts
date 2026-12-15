@@ -88,6 +88,41 @@ describe("grid rendering", () => {
 });
 
 describe("grid pointer", () => {
+  it("selects a vault-linked cell on single click and opens it only on double-click", async () => {
+    const { grid, host } = await mount();
+    const open = vi.fn(() => true);
+    host.openLink = open;
+    host.isVaultLink = (row, col) => row === 0 && col === 0;
+    const canvas = grid.el.querySelector(".xlsx-canvas")!;
+    const coords = { clientX: HEADER_W + 5, clientY: HEADER_H + 5, bubbles: true, cancelable: true, button: 0 };
+    grid.select({ row: 1, col: 1 });
+    for (const ctrlKey of [false, true]) {
+      canvas.dispatchEvent(new PointerEvent("pointerdown", { ...coords, ctrlKey }));
+      canvas.dispatchEvent(new PointerEvent("pointerup", { ...coords, ctrlKey }));
+      expect(open).not.toHaveBeenCalled();
+      expect(grid.active).toEqual({ row: 0, col: 0 });
+    }
+    canvas.dispatchEvent(new MouseEvent("dblclick", coords));
+    expect(open).toHaveBeenCalledExactlyOnceWith(0, 0, true);
+    expect(grid.edit).toBeNull();
+    key(grid, "F2");
+    expect(grid.edit).not.toBeNull();
+  });
+
+  it("still opens non-vault links with Ctrl+click and edits ordinary cells on double-click", async () => {
+    const { grid, host } = await mount();
+    const open = vi.fn(() => true);
+    host.openLink = open;
+    host.isVaultLink = () => false;
+    const canvas = grid.el.querySelector(".xlsx-canvas")!;
+    const coords = { clientX: HEADER_W + 5, clientY: HEADER_H + 5, bubbles: true, cancelable: true, button: 0 };
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { ...coords, ctrlKey: true }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(0, 0);
+    canvas.dispatchEvent(new MouseEvent("dblclick", coords));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(grid.edit).not.toBeNull();
+  });
+
   it("finds cells and headers under the pointer, past frozen rows and hidden columns", async () => {
     const { grid } = await mount();
     expect(grid.hit(HEADER_W + 5, HEADER_H + 5)).toMatchObject({ row: 0, col: 0, area: "cell" });

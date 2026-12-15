@@ -1,3 +1,4 @@
+import { registerOfficeLinkIndex } from "./presentation/common/office-link-index";
 import { addExportToMenu, addNoteExportToMenu, exportNoteToDocx } from "./presentation/common/export-note";
 import { exportDocxFile } from "./presentation/common/export-markdown";
 import { registerEmbeds } from "./presentation/common/embeds";
@@ -67,6 +68,7 @@ export default class DocWorksPlugin extends Plugin {
     // Previews in notes (![[deck.pptx#3]]) for the same file types.
     const kinds = (["docx", "pptx", "xlsx"] as const).filter((k) => this.settings[k === "docx" ? "openDocx" : k === "pptx" ? "openPptx" : "openXlsx"]);
     registerEmbeds(this, kinds);
+    registerOfficeLinkIndex(this);
     // `cell: Budget.xlsx#Sheet!B4` in notes shows the cell's value.
     if (this.settings.openXlsx) registerCellValues(this);
     // Search inside the same file types, in a side panel.

@@ -33,12 +33,12 @@ export async function backlinksTo(app: App, file: TFile): Promise<Backlink[]> {
     if (!(source instanceof TFile)) continue;
     const cache = app.metadataCache.getFileCache(source);
     const refs = [...((cache?.links ?? []) as LinkCache[]), ...((cache?.embeds ?? []) as LinkCache[])]
-      .map((l) => ({ ...parseLinktext(l.link), line: l.position?.start.line ?? 0 }))
+      .map((l) => ({ ...parseLinktext(l.link), line: l.position?.start.line ?? 0, original: (l as LinkCache & {original?: string}).original }))
       .filter((l) => app.metadataCache.getFirstLinkpathDest(l.path, path) === file)
       .sort((a, b) => a.line - b.line);
     if (!refs.length) continue;
-    const lines = (await app.vault.cachedRead(source)).split("\n");
-    for (const r of refs) out.push({ source, subpath: r.subpath, line: r.line, text: (lines[r.line] ?? "").trim() });
+    const lines = source.extension === "md" ? (await app.vault.cachedRead(source)).split("\n") : [];
+    for (const r of refs) out.push({ source, subpath: r.subpath, line: r.line, text: (lines[r.line] ?? r.original ?? source.basename).trim() });
   }
   return out.sort((a, b) => a.source.path.localeCompare(b.source.path) || a.line - b.line);
 }

@@ -24,6 +24,7 @@ export interface ShowDeck {
   effects?(i: number): SlideEffects;
   /** Slide part paths in order, for links to slides. */
   slidePaths?: string[];
+  openLink?(href: string): boolean;
 }
 
 /** Next slide from `from` in direction `dir` that isn't hidden, or null past the end. */
@@ -82,7 +83,7 @@ export class Slideshow {
       if (link?.startsWith("#")) {
         const to = linkTarget(link, this.index, this.deck.slidePaths ?? []);
         if (to !== null) this.goTo(to);
-      } else if (link) window.open(link);
+      } else if (link) { if (!this.deck.openLink?.(link)) window.open(link); }
       else if (this.tool !== "pen" && !target.closest("button, audio, video, .dw-show-notes, .dw-show-tools")) this.next();
     });
     o.addEventListener("pointermove", this.onPointerMove);

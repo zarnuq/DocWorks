@@ -1,3 +1,4 @@
+import { WikiSuggest, wikiSuffix, makeWikiLink, openVaultLink, vaultLinkDialog, type WikiLink } from "../common/vault-links";
 import { readDrawing, newDrawing, writeDrawing } from "../../domain/docx/drawings";
 import { DrawingView } from "./docx-drawing-view";
 import { ChartView } from "./docx-chart-view";
@@ -376,6 +377,13 @@ export class DocxView extends FileView {
         return [[key, command] as const, ...upper];
       }))
       : { "Mod-k": () => (void this.editLink(), true), "Mod-Alt-m": () => (void this.addComment(), true), "Mod-Shift-8": cmd.toggleList(ctx, "bullet"), "Mod-Shift-7": cmd.toggleList(ctx, "ordered") };
+    const wikiPopup = new WikiSuggest(this.app);
+    const applyWiki = (view: EditorView, from: number, to: number, link: WikiLink) => {
+      const mark = schema.marks.link.create({ href: link.href, rId: null, anchor: null });
+      const marks = view.state.doc.resolve(from).marks().filter(m => m.type !== schema.marks.link);
+      view.dispatch(view.state.tr.replaceWith(from, to, schema.text(link.label, [...marks, mark])).setStoredMarks(marks).scrollIntoView());
+      view.focus();
+    };
     this.editor = new EditorView(host, {
       attributes: { role: "textbox", "aria-labelledby": host.createDiv({ cls: "dw-sr-only", text: "Document content", attr: { id: `docx-content-name-${Math.random().toString(36).slice(2)}` } }).id, "aria-multiline": "true" },
       state: EditorState.create({ doc, plugins: [...docxPlugins(ctx, keys), this.pagesPlugin(), lineNumbersPlugin(), wrapBothSidesPlugin(), sectionWidthsPlugin(() => (this.pageView ? this.setup : null), () => this.finalSetup, () => this.settings.pageSize), readOnlyPlugin(() => this.settings.readOnly)] }),
@@ -418,6 +426,7 @@ export class DocxView extends FileView {
         else if (tr.getMeta(pagesKey)) this.statusBar?.update();
       },
       handleKeyDown: (_view, event) => {
+        if (wikiPopup.key(event)) return true;
         this.lastKey = event.key;
         notePasteKey(event);
         if (event.key === "Escape" && this.painter) {
@@ -427,8 +436,32 @@ export class DocxView extends FileView {
         return false;
       },
       // Google's @ menu: smart chips for an @ typed at the start of a word.
-      handleTextInput: (_view, _from, _to, text) => {
-        if (text === "@" && !this.settings.readOnly) window.setTimeout(() => this.atMenu(), 0);
+      handleTextInput: (view, from, to, text) => {
+        if (this.settings.readOnly) return false;
+        if (text === "@") window.setTimeout(() => this.atMenu(), 0);
+        const pos = view.state.doc.resolve(from);
+        const before = pos.parent.textBetween(0, pos.parentOffset, "\n", "\ufffc");
+        const token = wikiSuffix(before + text);
+        if (token?.complete) {
+          const link = makeWikiLink(this.app, file.path, token.query);
+          wikiPopup.close();
+          if (link && token.start <= before.length) {
+            applyWiki(view, pos.start() + token.start, to, link);
+            return true;
+          }
+        }
+        window.setTimeout(() => {
+          if (this.editor !== view || !view.hasFocus() || !view.state.selection.empty) return wikiPopup.close();
+          const { $from } = view.state.selection;
+          const value = $from.parent.textBetween(0, $from.parentOffset, "\n", "\ufffc");
+          const pending = wikiSuffix(value);
+          if (!pending || pending.complete) return wikiPopup.close();
+          const start = $from.start() + pending.start, end = $from.pos;
+          wikiPopup.show(view.dom, view.coordsAtPos(end), file.path, pending.query, link => {
+            if (this.editor !== view || view.state.selection.from !== end || view.state.doc.textBetween(start, end) !== value.slice(pending.start)) return;
+            applyWiki(view, start, end, link);
+          });
+        }, 0);
         return false;
       },
       handleClickOn: (_view, _pos, node, nodePos, event) => {
@@ -447,16 +480,18 @@ export class DocxView extends FileView {
         click: (_view, event) => {
           // Ctrl / Cmd + click follows a link.
           const a = (event.target as HTMLElement).closest<HTMLAnchorElement>("a.docx-link");
-          if (!a || !(event.ctrlKey || event.metaKey)) return false;
-          event.preventDefault();
+          if (!a) return false;
           const href = a.getAttribute("href") ?? "";
-          // A file chip: the vault file, in a new tab.
-          const file = /^obsidian:\/\/open\?/.test(href) ? new URLSearchParams(href.slice(href.indexOf("?") + 1)).get("file") : null;
-          if (file) void this.app.workspace.openLinkText(file, "", true);
-          else if (/^https?:|^mailto:/.test(href)) window.open(href);
+          if (!event.altKey && openVaultLink(this.app, file.path, href, event.ctrlKey || event.metaKey)) {
+            event.preventDefault(); return true;
+          }
+          if (!(event.ctrlKey || event.metaKey)) return false;
+          event.preventDefault();
+          if (/^https?:|^mailto:/.test(href)) window.open(href);
           return true;
         },
         blur: () => {
+          wikiPopup.close();
           void this.autosave.flush();
           return false;
         },
@@ -1661,11 +1696,18 @@ export class DocxView extends FileView {
 
   private async editLink(): Promise<void> {
     if (!this.editor) return;
-    const current = linkHref(this.editor.state);
-    const url = await promptText(this.app, "Link address (empty removes the link)", current ?? "https://");
-    if (url === null || !this.editor) return;
-    const href = url.trim() && url.trim() !== "https://" ? url.trim() : null;
-    if (!cmd.setLink(href)(this.editor.state, this.editor.dispatch) && href === null) new Notice("No link here.");
+    if (this.settings.readOnly) return;
+    const editor = this.editor;
+    const current = linkHref(editor.state);
+    const result = await vaultLinkDialog(this.app, this.file?.path ?? "", current ?? "");
+    if (result === undefined || this.editor !== editor) return;
+    const href = result?.href ?? null;
+    if (result?.label && editor.state.selection.empty && !current) {
+      const { from, $from } = editor.state.selection;
+      const marks = $from.marks().filter(m => m.type !== schema.marks.link);
+      const mark = schema.marks.link.create({href, rId:null, anchor:null});
+      editor.dispatch(editor.state.tr.insert(from, schema.text(result.label, [...marks, mark])).setStoredMarks(marks));
+    } else if (!cmd.setLink(href)(editor.state, editor.dispatch) && href === null) new Notice("No link here.");
     this.editor.focus();
   }
 
@@ -1874,7 +1916,7 @@ export class DocxView extends FileView {
 
     if (link) {
       menu.addSeparator();
-      item("Open link", () => window.open(link));
+      item("Open link", () => { if (!openVaultLink(this.app, this.file?.path ?? "", link, true)) window.open(link); });
       item("Edit link…", () => void this.editLink());
       item("Remove link", run(cmd.setLink(null)));
     }
@@ -1945,7 +1987,7 @@ export class DocxView extends FileView {
     entries.push(item("Cut"), item("Copy"), item("Paste"), item("PasteTextOnly"), "---");
     if (at.link) {
       const href = at.link;
-      entries.push({ label: "Open Hyperlink", icon: "external-link", run: () => window.open(href) }, { label: "Edit Hyperlink…", icon: "link", run: () => void this.editLink() },
+      entries.push({ label: "Open Hyperlink", icon: "external-link", run: () => { if (!openVaultLink(this.app, this.file?.path ?? "", href, true)) window.open(href); } }, { label: "Edit Hyperlink…", icon: "link", run: () => void this.editLink() },
         { label: "Remove Hyperlink", icon: "unlink", run: run(cmd.setLink(null)) });
     } else entries.push(item("HyperlinkInsert", "Link…"));
     entries.push(item("ReviewNewComment"));

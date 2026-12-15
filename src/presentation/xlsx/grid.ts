@@ -87,8 +87,9 @@ export interface GridHost {
   moveChart?(key: string, box: { x: number; y: number; w: number; h: number }): void;
   /** The +/- of a row / column group was clicked. */
   toggleGroup?(axis: OutlineAxis, group: OutlineGroup): void;
-  /** Ctrl+click on a cell: follow its link; false when it has none. */
-  openLink?(row: number, col: number): boolean;
+  /** Double-click a vault link, or Ctrl+click another link; false when it has none. */
+  openLink?(row: number, col: number, vaultOnly?: boolean): boolean;
+  isVaultLink?(row: number, col: number): boolean;
   /** Ctrl+K: Insert › Link. */
   editLink?(): void;
   /** Check / uncheck the checkboxes in `r` (Space, or a click on a box). */
@@ -967,9 +968,10 @@ export class Grid {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target === this.input && this.edit) return;
-    if ((e.ctrlKey || e.metaKey) && !this.edit) {
+    if (!this.edit && !e.altKey) {
       const hit = this.hit(e.clientX, e.clientY);
-      if (hit?.area === "cell" && this.host.openLink?.(hit.row, hit.col)) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (hit?.area === "cell" && mod && !this.host.isVaultLink?.(hit.row, hit.col) && this.host.openLink?.(hit.row, hit.col)) {
         e.preventDefault();
         return;
       }
@@ -1158,7 +1160,14 @@ export class Grid {
       this.host.autofitRows?.(whole ? sel.r1 : row, whole ? sel.r2 : row);
       return;
     }
-    if (hit.area === "cell") this.beginEdit(null, false);
+    if (hit.area === "cell") {
+      if (this.edit && e.target === this.input) return;
+      if (!this.edit && this.host.isVaultLink?.(hit.row, hit.col) && this.host.openLink?.(hit.row, hit.col, true)) {
+        e.preventDefault();
+        return;
+      }
+      this.beginEdit(null, false);
+    }
   }
 
   // ---------------------------------------------------------------------------
