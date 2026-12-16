@@ -24,6 +24,25 @@ export function linksOf(pkg: XlsxWorkbook, sheetPath: string): Map<string, strin
   return out;
 }
 
+/** A copy of the sheet's <hyperlinks> element (null when it has none), for undo. */
+export function hyperlinksCopy(pkg: XlsxWorkbook, sheetPath: string): Element | null {
+  const list = kids(pkg.xml(sheetPath)?.documentElement ?? null, "hyperlinks", S)[0];
+  return list ? (list.cloneNode(true) as Element) : null;
+}
+
+/** Put back a <hyperlinks> element saved by `hyperlinksCopy` (null removes the sheet's). */
+export function restoreHyperlinks(pkg: XlsxWorkbook, sheetPath: string, saved: Element | null): void {
+  const root = pkg.xml(sheetPath)!.documentElement;
+  kids(root, "hyperlinks", S)[0]?.remove();
+  if (saved) insertHyperlinks(root, saved.cloneNode(true) as Element);
+  pkg.touch(sheetPath);
+}
+
+function insertHyperlinks(root: Element, list: Element): Element {
+  const after = WORKSHEET_ORDER.slice(WORKSHEET_ORDER.indexOf("hyperlinks") + 1);
+  return root.insertBefore(list, Array.from(root.children).find((c) => after.includes(c.localName)) ?? null);
+}
+
 /** Link cell `ref` to `url` (a web address, or "#" + a place in the workbook); null removes its link. */
 export function setLink(pkg: XlsxWorkbook, sheetPath: string, ref: string, url: string | null): void {
   const doc = pkg.xml(sheetPath)!;
@@ -36,11 +55,7 @@ export function setLink(pkg: XlsxWorkbook, sheetPath: string, ref: string, url: 
     if (id && !doc.querySelector(`[*|id="${id}"]`)) pkg.dropRel(sheetPath, id);
   }
   if (url) {
-    if (!list) {
-      list = doc.createElementNS(S, "hyperlinks");
-      const after = WORKSHEET_ORDER.slice(WORKSHEET_ORDER.indexOf("hyperlinks") + 1);
-      root.insertBefore(list, Array.from(root.children).find((c) => after.includes(c.localName)) ?? null);
-    }
+    list ??= insertHyperlinks(root, doc.createElementNS(S, "hyperlinks"));
     const h = list.appendChild(doc.createElementNS(S, "hyperlink"));
     h.setAttribute("ref", ref);
     if (url.startsWith("#")) h.setAttribute("location", url.slice(1));

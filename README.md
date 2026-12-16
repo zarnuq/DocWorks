@@ -87,6 +87,7 @@ If it saves you a trip to Office, please ⭐ the repo.
 - **Links to a place in a file:** `[[deck.pptx#5]]`, `[[budget.xlsx#Sheet2!B4]]`, `[[report.docx#Results]]` open at that slide, cell or heading; Edit › Copy link makes them
 - **A section of a document:** `![[report.docx#Results]]` embeds just that heading's section
 - **Live cell values:** `` `cell: budget.xlsx#Sheet2!H9` `` in a note shows the cell's value and follows the sheet
+- **Link to notes from Office files:** type `[[` in a document, slide or cell to pick a note (headings after `#`, aliases too), or finish `[[Note|label]]` by hand; Insert › Link searches notes as well. Links are ordinary Office hyperlinks; a click opens the note in a new tab (double-click in sheets; Alt+click to edit the link text), and a note's file menu lists the documents, presentations and spreadsheets linking to it
 - **Linked from:** see which notes link to a file, grouped by slide, cell range or heading; linked slides, headings and cells are marked
 - Files changed by sync or another app reload by themselves; sheets import .csv and .tsv files as new tabs (File › Import)
 

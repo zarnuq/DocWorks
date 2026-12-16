@@ -83,7 +83,9 @@ import { renderPng } from "../common/png";
 import { exportDialog, writeExport } from "../common/export-dialog";
 import { RenderedShape, renderSlide } from "./slide-renderer";
 import { rangeInParagraph } from "./text-html";
-import { applyRunStyle, insertField, insertMarkdown, insertPlainText, refreshMarks, readParagraphs, renderParagraphs, selectionRunProps, updateParagraphs } from "./text-html";
+import { wikiSuffix } from "../../core/utils/wikilinks";
+import { NoteSuggest, isVaultLink, makeWikiLink, openVaultLink } from "../common/vault-links";
+import { applyRunStyle, insertField, insertLinkedText, insertMarkdown, insertPlainText, refreshMarks, readParagraphs, renderParagraphs, selectionRunProps, updateParagraphs } from "./text-html";
 
 export const VIEW_TYPE_PPTX = "doc-works-pptx-view";
 
@@ -112,6 +114,23 @@ type Snapshot = { snap: PptxSnapshot; index: number; editPart?: string | null };
 
 const isMod = (e: KeyboardEvent | MouseEvent) => e.ctrlKey || e.metaKey;
 const P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main";
+
+/** The note link span the caret sits at the very end of (inside its text, or right after it), if any. */
+function noteLinkBeforeCaret(root: HTMLElement): HTMLElement | null {
+  const sel = window.getSelection();
+  const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  if (!range?.collapsed || !root.contains(range.startContainer)) return null;
+  const { startContainer: node, startOffset: offset } = range;
+  const linkOf = (n: Node) => (n.nodeType === Node.ELEMENT_NODE ? (n as HTMLElement).dataset.link : undefined);
+  let el: Node | null = null;
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (offset !== (node.textContent ?? "").length || node.nextSibling) return null;
+    el = node.parentElement;
+  } else el = node.childNodes[offset - 1] ?? null;
+  // Up through the spans the link's text ends in.
+  while (el && el !== root && !linkOf(el)) el = el.nextSibling ? null : el.parentElement;
+  return el && el !== root && /^obsidian:\/\/open\?/i.test(linkOf(el) ?? "") ? (el as HTMLElement) : null;
+}
 
 /** Start / end of a range as character offsets into `root`'s text. */
 function textOffsets(root: HTMLElement, range: Range): [number, number] {
@@ -180,6 +199,8 @@ export class PptxView extends FileView {
   /** Shapes whose text changed since they were last fitted. */
   private needsFit = new Set<Element>();
   private activeText: RenderedShape | null = null;
+  /** The [[ note list under the caret in slide text. */
+  private notes = new NoteSuggest(this.app);
   private savedRange: Range | null = null;
   private history = new History<Snapshot>();
   private imageUrls = new Map<string, string>();
@@ -1037,18 +1058,33 @@ export class PptxView extends FileView {
     if (textEl) {
       textEl.addEventListener("click", (e) => {
         caretIntoEmptyLine(textEl);
-        // Ctrl / Cmd + click follows a link.
+        // Ctrl / Cmd + click follows a link; a plain click opens a note (Alt+click places the caret instead).
         const link = (e.target as HTMLElement).closest<HTMLElement>("[data-link]")?.dataset.link;
-        if (link && isMod(e)) {
+        const plainNote = !e.altKey && isVaultLink(this.app, link) && !!window.getSelection()?.isCollapsed;
+        if (link && (isMod(e) || plainNote)) {
           e.stopPropagation();
           this.followLink(link);
         }
       });
-      textEl.addEventListener("input", () => {
+      textEl.addEventListener("input", (e) => {
+        if (!(e as InputEvent).isComposing) this.typedNoteLink(textEl);
         textEl.toggleClass("is-empty", !textEl.textContent);
         refreshMarks(textEl);
         this.scheduleCommit(rs);
       });
+      // Typing at the end of a note link goes after it, not into it (Chrome would extend the link's text).
+      textEl.addEventListener("beforeinput", (e) => {
+        if (e.inputType !== "insertText" || !e.data) return;
+        const link = noteLinkBeforeCaret(textEl);
+        if (!link) return;
+        e.preventDefault();
+        const typed = document.createTextNode(e.data);
+        link.after(typed);
+        window.getSelection()?.collapse(typed, typed.length);
+        textEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: e.data }));
+      });
+      // The [[ list takes its keys before the text editing keys.
+      textEl.addEventListener("keydown", (e) => void this.notes.key(e), true);
       textEl.addEventListener("focus", () => {
         this.activeText = rs;
         window.setTimeout(() => caretIntoEmptyLine(textEl));
@@ -1063,6 +1099,7 @@ export class PptxView extends FileView {
         else this.select(rs);
       });
       textEl.addEventListener("blur", () => {
+        this.notes.close();
         this.flushCommit();
         // Refit only text that was edited: opening and clicking around must not change the file.
         if (this.needsFit.delete(shape.el)) this.autofit(rs);
@@ -2011,8 +2048,51 @@ export class PptxView extends FileView {
     });
   }
 
+  /**
+   * [[ typed in slide text: a finished [[Note]] before the caret becomes the note's name linked to it; an open one
+   * lists matching notes under the caret.
+   */
+  private typedNoteLink(textEl: HTMLElement): void {
+    const sel = window.getSelection();
+    const caret = sel?.rangeCount ? sel.getRangeAt(0) : null;
+    if (this.settings.readOnly || !caret?.collapsed || !textEl.contains(caret.startContainer)) return this.notes.close();
+    const node = caret.startContainer.nodeType === Node.ELEMENT_NODE ? (caret.startContainer as Element) : caret.startContainer.parentElement;
+    const p = node?.closest<HTMLElement>("p");
+    if (!p || !textEl.contains(p)) return this.notes.close();
+    const head = document.createRange();
+    head.setStart(p, 0);
+    head.setEnd(caret.startContainer, caret.startOffset);
+    const frag = head.cloneContents();
+    frag.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+    const before = frag.textContent ?? "";
+    const token = wikiSuffix(before);
+    if (!token) return this.notes.close();
+    const replace = (label: string, href: string) => {
+      const range = rangeInParagraph(p, token.start, before.length);
+      sel!.removeAllRanges();
+      sel!.addRange(range);
+      insertLinkedText(textEl, label, href);
+    };
+    if (token.complete) {
+      this.notes.close();
+      const link = makeWikiLink(this.app, this.file?.path ?? "", token.query);
+      if (link) replace(link.label, link.href);
+      return;
+    }
+    const typed = before.slice(token.start);
+    this.notes.show(textEl, caret.getBoundingClientRect?.() ?? textEl.getBoundingClientRect(), this.file?.path ?? "", token.query, (link) => {
+      if (!textEl.isConnected || rangeInParagraph(p, token.start, before.length).toString() !== typed) return;
+      replace(link.label, link.href);
+      textEl.toggleClass("is-empty", !textEl.textContent);
+      refreshMarks(textEl);
+      const rs = this.rendered.find((r) => r.textEl === textEl);
+      if (rs) this.scheduleCommit(rs);
+    });
+  }
+
   /** Follow a link from the editor (Ctrl+click): slides in this deck open here, web addresses in the browser. */
   private followLink(link: string): void {
+    if (openVaultLink(this.app, this.file?.path ?? "", link)) return;
     if (!link.startsWith("#")) return void window.open(link);
     const to = linkTarget(link, this.index, this.doc?.slides().map((s) => s.path) ?? []);
     if (to !== null) this.goTo(to);
@@ -2034,8 +2114,9 @@ export class PptxView extends FileView {
       }
       const part = this.editPart ?? slides[this.index];
       const current = this.rendered.find((r) => r.shape.el === items[0])?.shape.link ?? "";
-      const link = await linkDialog(this.app, current, slides, this.slideTitles());
-      if (link === undefined) return;
+      const picked = await linkDialog(this.app, current, slides, this.slideTitles(), this.file?.path ?? "");
+      if (picked === undefined) return;
+      const link = picked.link;
       this.mutate((doc) => {
         for (const item of items) setShapeLink(doc, part, item, link);
       }, "slide");
@@ -2044,11 +2125,14 @@ export class PptxView extends FileView {
     const current = selectionRunProps(rs.textEl, rs.pxPerPt, this.defaultsFor(rs))?.link ?? "";
     // The prompt takes focus and the text may be redrawn meanwhile: remember the selection as character offsets.
     const offsets = this.savedRange && rs.textEl.contains(this.savedRange.commonAncestorContainer) ? textOffsets(rs.textEl, this.savedRange) : null;
-    const link = await linkDialog(this.app, current, slides, this.slideTitles());
-    if (link === undefined) return;
+    const picked = await linkDialog(this.app, current, slides, this.slideTitles(), this.file?.path ?? "");
+    if (picked === undefined) return;
+    const link = picked.link;
     const live = this.rendered.find((r) => r.shape.el === rs.shape.el) ?? rs;
     this.activeText = live;
     this.savedRange = offsets && live.textEl ? rangeAt(live.textEl, offsets) : null;
+    // A note picked at a caret: its name, linked, at the caret.
+    if (link && picked.label && this.savedRange?.collapsed && !current) return void this.withText((_, el) => insertLinkedText(el, picked.label!, link), false);
     this.withText((r, el) => applyRunStyle(el, { link }, r.pxPerPt));
   }
 
@@ -2259,6 +2343,7 @@ export class PptxView extends FileView {
       isHidden: (i: number) => hidden[i],
       notes: (i: number) => doc.notesText(i),
       slidePaths: doc.slides().map((s) => s.path),
+      openLink: (href: string) => openVaultLink(this.app, this.file?.path ?? "", href),
       render: (host: HTMLElement, i: number, width: number) =>
         renderSlide(host, parseSlide(doc, doc.slides()[i].path), doc.slideSize, { width, editable: false, imageUrl: this.imageUrl, slideNumber: i + 1, playMedia: true }),
       effects: (i: number) => {
@@ -3458,24 +3543,31 @@ function placeCaret(el: HTMLElement, offset: number): void {
  * Google's link box: a web address, or a slide of this deck (next, previous, first, last or a specific one).
  * Resolves the new link, null to remove it, or undefined when cancelled.
  */
-function linkDialog(app: App, current: string, slides: string[], titles: string[]): Promise<string | null | undefined> {
+function linkDialog(app: App, current: string, slides: string[], titles: string[], source: string): Promise<{ link: string | null; label?: string } | undefined> {
   return new Promise((resolve) => {
-    let result: string | null | undefined;
+    let result: { link: string | null; label?: string } | undefined;
     const modal = new Modal(app);
     modal.titleEl.setText("Link");
-    const done = (link: string | null) => {
-      result = link;
+    const done = (link: string | null, label?: string) => {
+      result = { link, label };
       modal.close();
     };
     if (current) modal.contentEl.createEl("p", { cls: "pptx-props-hint", text: `Current link: ${linkLabel(current, slides)}` });
     const url = modal.contentEl.createEl("input", { type: "text", cls: "pptx-link-url", attr: { "aria-label": "Link address", placeholder: "Paste a link" } });
-    if (current && !current.startsWith("#")) url.value = current;
+    if (current && !current.startsWith("#") && !isVaultLink(app, current)) url.value = current;
     url.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault();
       if (url.value.trim()) done(url.value.trim());
     });
     new Setting(modal.contentEl).addButton((b) => b.setButtonText("Apply").setCta().onClick(() => url.value.trim() && done(url.value.trim())));
+    // A note in this vault, found by name.
+    const note = modal.contentEl.createEl("input", { type: "text", cls: "pptx-link-url", attr: { "aria-label": "Search notes", placeholder: "Or search notes in this vault" } });
+    const popup = new NoteSuggest(app);
+    const search = () => popup.show(note, note.getBoundingClientRect(), source, note.value, (link) => done(link.href, link.label));
+    note.addEventListener("input", search);
+    note.addEventListener("keydown", (e) => void popup.key(e));
+    note.addEventListener("blur", () => popup.close());
     modal.contentEl.createEl("h4", { text: "Slides in this presentation" });
     const list = modal.contentEl.createDiv({ cls: "pptx-link-slides" });
     const option = (text: string, link: string) => {
@@ -3486,7 +3578,10 @@ function linkDialog(app: App, current: string, slides: string[], titles: string[
     for (const jump of JUMPS) option(linkLabel(`#jump:${jump}`, slides), `#jump:${jump}`);
     slides.forEach((path, i) => option(titles[i] ?? `Slide ${i + 1}`, `#slide:${path}`));
     if (current) new Setting(modal.contentEl).addButton((b) => b.setButtonText("Remove link").onClick(() => done(null)));
-    modal.onClose = () => resolve(result);
+    modal.onClose = () => {
+      popup.close();
+      resolve(result);
+    };
     modal.open();
     window.setTimeout(() => url.focus());
   });

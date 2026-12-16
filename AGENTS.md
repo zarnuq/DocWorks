@@ -25,7 +25,10 @@ Released through 1.4.2 (manifest.json, package.json, package-lock.json and versi
 README's feature list, including row AutoFit, Alt+Enter line breaks and Ctrl+wheel zoom in sheets. minAppVersion 1.8.7.
 Release steps are in CLAUDE.md ("Generated files and releasing"); the next release needs a version bump.
 
-Unreleased (2026-11-14, more on 2026-11-16):
+Unreleased (2026-11-14, more on 2026-11-16, 2026-12-16):
+- Note links in Office files (2026-12-16; idea from PR #6 by Darcy Messenger, @7DM7 on GitHub, reworked; see CLAUDE.md layout).
+  GUI tests `test_{docx,xlsx,pptx}_note_link`. Not done: rewriting saved links when a note is renamed, showing them
+  in Obsidian's Backlinks pane / graph (that needs Obsidian internals).
 - Markdown paste (`core/utils/markdown.ts`: line-based block parser + inline marks; wikilinks become their text).
   Documents: plain text that looks like Markdown, with no text/html on the clipboard, goes through
   `domain/docx/from-markdown.ts` (Markdown -> the HTML Obsidian renders -> the note export's `htmlToDoc`); each

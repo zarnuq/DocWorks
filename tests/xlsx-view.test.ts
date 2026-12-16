@@ -819,7 +819,7 @@ describe("XlsxView menus", () => {
       const input = document.querySelector<HTMLInputElement>(".test-modal input")!;
       input.value = value;
       input.dispatchEvent(new Event("change"));
-      Array.from(document.querySelectorAll<HTMLButtonElement>(".test-modal button")).find((b) => b.textContent === "Save")!.click();
+      Array.from(document.querySelectorAll<HTMLButtonElement>(".test-modal button")).find((b) => b.textContent === "Apply")!.click();
       await new Promise((r) => setTimeout(r, 0));
     };
     runMenu(view, "Insert", "Link");

@@ -436,6 +436,21 @@ export function insertField(host: HTMLElement, type: string, text: string): void
   sel.addRange(range);
 }
 
+/** Replace the current selection with `text` linked to `href` (a note link) and leave the caret after it. */
+export function insertLinkedText(host: HTMLElement, text: string, href: string): void {
+  const range = rangeIn(host);
+  if (!range) return;
+  range.deleteContents();
+  const span = createSpan({ cls: "pptx-link", text });
+  span.dataset.link = href;
+  range.insertNode(span);
+  range.setStartAfter(span);
+  range.collapse(true);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
 /** Replace the current selection with plain text (newlines become <br>) and leave the caret after it. */
 export function insertPlainText(text: string): void {
   const sel = window.getSelection();

@@ -89,6 +89,8 @@ export interface GridHost {
   toggleGroup?(axis: OutlineAxis, group: OutlineGroup): void;
   /** Ctrl+click on a cell: follow its link; false when it has none. */
   openLink?(row: number, col: number): boolean;
+  /** Whether the cell links a vault note (a double-click opens it instead of editing). */
+  noteLink?(row: number, col: number): boolean;
   /** Ctrl+K: Insert › Link. */
   editLink?(): void;
   /** Check / uncheck the checkboxes in `r` (Space, or a click on a box). */
@@ -1158,7 +1160,10 @@ export class Grid {
       this.host.autofitRows?.(whole ? sel.r1 : row, whole ? sel.r2 : row);
       return;
     }
-    if (hit.area === "cell") this.beginEdit(null, false);
+    if (hit.area !== "cell") return;
+    // A note-linked cell opens its note; Alt+double-click (or Enter / F2) edits it.
+    if (!e.altKey && !this.edit && this.host.noteLink?.(hit.row, hit.col) && this.host.openLink?.(hit.row, hit.col)) return;
+    this.beginEdit(null, false);
   }
 
   // ---------------------------------------------------------------------------

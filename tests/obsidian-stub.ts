@@ -53,6 +53,8 @@ export class App {
     modify: async (_f: TFile, _data: string) => {},
     getAbstractFileByPath: (_path: string): TFile | null => null,
     getFiles: (): TFile[] => [],
+    getMarkdownFiles: (): TFile[] => [],
+    getName: () => "vault",
     on: (_name: string, _cb: Fn) => ({}),
     cachedRead: async (_f: TFile): Promise<string> => "",
   };

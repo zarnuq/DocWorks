@@ -110,6 +110,33 @@
   z-index: var(--layer-menu);
 }
 
+/* [[ note suggestions under the caret in the three editors (presentation/common/vault-links.ts). */
+.dw-note-suggest {
+  position: fixed;
+  left: var(--dw-note-suggest-left);
+  top: var(--dw-note-suggest-top);
+  min-width: 260px;
+  max-width: min(420px, calc(100vw - 32px));
+  max-height: 260px;
+  overflow-y: auto;
+  z-index: var(--layer-menu);
+}
+
+.dw-note-suggest .suggestion-note {
+  overflow-wrap: anywhere;
+}
+
+/* Note links open on a click (web links need Ctrl+click). */
+.docx-link[href^="obsidian://open"],
+.pptx-link[data-link^="obsidian://open"] {
+  cursor: pointer;
+}
+
+.dw-link-input {
+  width: 100%;
+  margin-bottom: var(--size-4-2);
+}
+
 .dw-menu-search-item {
   display: flex;
   align-items: center;

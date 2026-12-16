@@ -633,6 +633,18 @@ export const cmd = {
       return true;
     },
 
+  /** `text` linked to `href` in place of `from`..`to` in one paragraph (a typed [[link]]); the caret goes after it. */
+  replaceWithLink:
+    (text: string, href: string, from: number, to: number): Command =>
+    (state, dispatch) => {
+      const $from = state.doc.resolve(from);
+      if (from > to || !$from.parent.isTextblock || to > $from.end()) return false;
+      const marks = state.doc.resolve(to).marks().filter((m) => ![schema.marks.link, schema.marks.field, schema.marks.insertion].includes(m.type));
+      const link = schema.marks.link.create({ href, rId: null, anchor: null });
+      dispatch?.(state.tr.replaceWith(from, to, schema.text(text, [...marks, link])).setStoredMarks(marks).scrollIntoView());
+      return true;
+    },
+
   /** Google Docs' paint format, first click: the formatting at the cursor (or the selection's start). */
   copyFormat(state: EditorState): PaintFormat {
     const { $from, empty } = state.selection;

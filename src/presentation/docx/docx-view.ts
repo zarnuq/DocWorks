@@ -1,4 +1,6 @@
 import { readDrawing, newDrawing, writeDrawing } from "../../domain/docx/drawings";
+import { wikiSuffix } from "../../core/utils/wikilinks";
+import { NoteSuggest, makeWikiLink, noteLinkDialog, openVaultLink } from "../common/vault-links";
 import { DrawingView } from "./docx-drawing-view";
 import { ChartView } from "./docx-chart-view";
 import { chartAt, chartRun, docxChartColors, editedChartRun } from "../../domain/docx/chart";
@@ -197,6 +199,8 @@ export class DocxView extends FileView {
   private suggesting = false;
   /** The key behind the transaction being dispatched (Delete moves the cursor past what it strikes through). */
   private lastKey: string | null = null;
+  /** The [[ note list under the caret. */
+  private notes = new NoteSuggest(this.app);
   private ruler: DocxRuler | null = null;
   private rulerViewport: HTMLElement | null = null;
   private outlineEl: HTMLElement | null = null;
@@ -407,6 +411,8 @@ export class DocxView extends FileView {
         this.editor.updateState(applied.state);
         const changed = applied.transactions.some(t => t.docChanged);
         if (changed) this.autosave.markDirty();
+        // The [[ list follows the typed text and closes when the caret leaves it.
+        if (this.notes.open && (changed || tr.selectionSet)) this.suggestNotes();
         if (changed || tr.selectionSet) {
           this.scheduleWordCount();
           this.updateFormatControls();
@@ -418,6 +424,7 @@ export class DocxView extends FileView {
         else if (tr.getMeta(pagesKey)) this.statusBar?.update();
       },
       handleKeyDown: (_view, event) => {
+        if (this.notes.key(event)) return true;
         this.lastKey = event.key;
         notePasteKey(event);
         if (event.key === "Escape" && this.painter) {
@@ -427,8 +434,11 @@ export class DocxView extends FileView {
         return false;
       },
       // Google's @ menu: smart chips for an @ typed at the start of a word.
-      handleTextInput: (_view, _from, _to, text) => {
-        if (text === "@" && !this.settings.readOnly) window.setTimeout(() => this.atMenu(), 0);
+      handleTextInput: (view, from, to, text) => {
+        if (this.settings.readOnly) return false;
+        if (text === "@") window.setTimeout(() => this.atMenu(), 0);
+        if (text === "]" && this.typedLink(view, from, to)) return true;
+        if (text === "[" || this.notes.open) window.setTimeout(() => this.suggestNotes(), 0);
         return false;
       },
       handleClickOn: (_view, _pos, node, nodePos, event) => {
@@ -444,19 +454,24 @@ export class DocxView extends FileView {
           window.setTimeout(() => this.paintSelection(view), 0);
           return false;
         },
-        click: (_view, event) => {
-          // Ctrl / Cmd + click follows a link.
+        click: (view, event) => {
+          // A note or vault file opens in a new tab on a click (Alt+click places the caret in it instead); a web
+          // address needs Ctrl / Cmd + click, as in Google Docs.
           const a = (event.target as HTMLElement).closest<HTMLAnchorElement>("a.docx-link");
-          if (!a || !(event.ctrlKey || event.metaKey)) return false;
-          event.preventDefault();
+          if (!a) return false;
           const href = a.getAttribute("href") ?? "";
-          // A file chip: the vault file, in a new tab.
-          const file = /^obsidian:\/\/open\?/.test(href) ? new URLSearchParams(href.slice(href.indexOf("?") + 1)).get("file") : null;
-          if (file) void this.app.workspace.openLinkText(file, "", true);
-          else if (/^https?:|^mailto:/.test(href)) window.open(href);
+          const mod = event.ctrlKey || event.metaKey;
+          if ((mod || (!event.altKey && view.state.selection.empty)) && openVaultLink(this.app, this.file?.path ?? "", href)) {
+            event.preventDefault();
+            return true;
+          }
+          if (!mod) return false;
+          event.preventDefault();
+          if (/^https?:|^mailto:/.test(href)) window.open(href);
           return true;
         },
         blur: () => {
+          this.notes.close();
           void this.autosave.flush();
           return false;
         },
@@ -1660,13 +1675,51 @@ export class DocxView extends FileView {
   }
 
   private async editLink(): Promise<void> {
-    if (!this.editor) return;
-    const current = linkHref(this.editor.state);
-    const url = await promptText(this.app, "Link address (empty removes the link)", current ?? "https://");
-    if (url === null || !this.editor) return;
-    const href = url.trim() && url.trim() !== "https://" ? url.trim() : null;
-    if (!cmd.setLink(href)(this.editor.state, this.editor.dispatch) && href === null) new Notice("No link here.");
-    this.editor.focus();
+    const editor = this.editor;
+    if (!editor || this.settings.readOnly) return;
+    const current = linkHref(editor.state);
+    const result = await noteLinkDialog(this.app, this.file?.path ?? "", current ?? "");
+    if (result === undefined || this.editor !== editor) return;
+    const href = result?.href ?? null;
+    // A note picked with nothing selected: its name, linked, at the caret.
+    if (href && result?.label && editor.state.selection.empty && !current) cmd.insertLinkedText(result.label, href)(editor.state, editor.dispatch);
+    else if (!cmd.setLink(href)(editor.state, editor.dispatch) && href === null) new Notice("No link here.");
+    editor.focus();
+  }
+
+  /** Open a link from a menu: a vault note in Obsidian, anything else in the browser. */
+  private followLink(href: string): void {
+    if (!openVaultLink(this.app, this.file?.path ?? "", href)) window.open(href);
+  }
+
+  /** The [[ suggestion list for the link being typed before the caret, or closed when there is none. */
+  private suggestNotes(): void {
+    const view = this.editor;
+    if (!view || this.settings.readOnly || !view.state.selection.empty) return this.notes.close();
+    const { $from } = view.state.selection;
+    if (!$from.parent.isTextblock) return this.notes.close();
+    const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+    const token = wikiSuffix(before);
+    if (!token || token.complete) return this.notes.close();
+    const start = $from.start() + token.start;
+    const end = $from.pos;
+    const typed = before.slice(token.start);
+    this.notes.show(view.dom, view.coordsAtPos(end), this.file?.path ?? "", token.query, (link) => {
+      if (this.editor !== view || view.state.selection.from !== end || view.state.doc.textBetween(start, end) !== typed) return;
+      cmd.replaceWithLink(link.label, link.href, start, end)(view.state, view.dispatch);
+      view.focus();
+    });
+  }
+
+  /** A "]" that finishes "[[Note]]" before the caret: the typed text becomes the note's name, linked to it. */
+  private typedLink(view: EditorView, from: number, to: number): boolean {
+    const $from = view.state.doc.resolve(from);
+    if (!$from.parent.isTextblock || $from.parent.type.spec.code) return false;
+    const token = wikiSuffix($from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc") + "]");
+    const link = token?.complete ? makeWikiLink(this.app, this.file?.path ?? "", token.query) : null;
+    if (!token || !link) return false;
+    this.notes.close();
+    return cmd.replaceWithLink(link.label, link.href, $from.start() + token.start, to)(view.state, view.dispatch);
   }
 
   private paragraphDialog(): void {
@@ -1874,7 +1927,7 @@ export class DocxView extends FileView {
 
     if (link) {
       menu.addSeparator();
-      item("Open link", () => window.open(link));
+      item("Open link", () => this.followLink(link));
       item("Edit link…", () => void this.editLink());
       item("Remove link", run(cmd.setLink(null)));
     }
@@ -1945,7 +1998,7 @@ export class DocxView extends FileView {
     entries.push(item("Cut"), item("Copy"), item("Paste"), item("PasteTextOnly"), "---");
     if (at.link) {
       const href = at.link;
-      entries.push({ label: "Open Hyperlink", icon: "external-link", run: () => window.open(href) }, { label: "Edit Hyperlink…", icon: "link", run: () => void this.editLink() },
+      entries.push({ label: "Open Hyperlink", icon: "external-link", run: () => this.followLink(href) }, { label: "Edit Hyperlink…", icon: "link", run: () => void this.editLink() },
         { label: "Remove Hyperlink", icon: "unlink", run: run(cmd.setLink(null)) });
     } else entries.push(item("HyperlinkInsert", "Link…"));
     entries.push(item("ReviewNewComment"));

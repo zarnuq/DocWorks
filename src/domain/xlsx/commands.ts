@@ -5,11 +5,12 @@ import { assertAction, isProtected } from "./protection";
  * append-only, so restored cells can still point at them.
  */
 import { XlsxWorkbook } from "../../infrastructure/xlsx/xlsx-workbook";
-import { parseXml } from "../../infrastructure/ooxml/ooxml-package";
+import { parseXml, relsPathOf } from "../../infrastructure/ooxml/ooxml-package";
+import { hyperlinksCopy, linksOf, restoreHyperlinks, setLink } from "./links";
 import { Calc, Change } from "./calculation";
 import { parseFormula, tokenize, translateFormula } from "./formula";
 import { parseInput, Scalar } from "./number-format";
-import { Rect } from "./references";
+import { contains, parseCellRef, Rect } from "./references";
 import { StyleChange } from "./styles";
 import { Journal, RowHeightAttributes, Sheet, Workbook } from "./workbook-model";
 
@@ -25,6 +26,8 @@ class Transaction implements Journal {
   cells = new Map<string, Saved>();
   rowHeights = new Map<string, { sheet: Sheet; row: number; before: RowHeightAttributes; after?: RowHeightAttributes }>();
   parts = new Map<string, { before: string | null; after?: string | null }>();
+  /** Sheets whose cell links changed: their <hyperlinks> element and relationships part, not the whole sheet. */
+  links = new Map<string, { before: LinkState; after?: LinkState }>();
 
   constructor(private wb: Workbook) {}
 
@@ -49,9 +52,31 @@ class Transaction implements Journal {
     this.parts.set(path, { before: doc ? new XMLSerializer().serializeToString(doc) : null });
   }
 
-  get empty(): boolean {
-    return !this.cells.size && !this.parts.size && !this.rowHeights.size;
+  link(path: string): void {
+    if (this.links.has(path) || this.parts.has(path)) return;
+    this.links.set(path, { before: linkState(this.wb, path) });
   }
+
+  get empty(): boolean {
+    return !this.cells.size && !this.parts.size && !this.rowHeights.size && !this.links.size;
+  }
+}
+
+interface LinkState {
+  list: Element | null;
+  rels: string | null;
+}
+
+function linkState(wb: Workbook, path: string): LinkState {
+  const rels = wb.pkg.xml(relsPathOf(path));
+  return { list: hyperlinksCopy(wb.pkg, path), rels: rels ? new XMLSerializer().serializeToString(rels) : null };
+}
+
+function putLinkState(wb: Workbook, path: string, state: LinkState): void {
+  if (!wb.pkg.xml(path)) return;
+  restoreHyperlinks(wb.pkg, path, state.list);
+  if (state.rels) wb.pkg.putXml(relsPathOf(path), parseXml(state.rels)!);
+  else if (wb.pkg.xml(relsPathOf(path))) wb.pkg.removeXml(relsPathOf(path));
 }
 
 /** Largest area a formatting change creates cells for; bigger selections format their used part. */
@@ -171,6 +196,10 @@ export class Edits {
         else pkg.removeXml(path);
       }
     }
+    for (const [path, saved] of tx.links) {
+      if (which === "before") saved.after ??= linkState(this.wb, path);
+      putLinkState(this.wb, path, saved[which]!);
+    }
     // Sheets are looked up again by path: a structural undo above may have rebuilt them.
     const sheetOf = (s: Sheet) => this.wb.sheets.find((x) => x.ref.path === s.ref.path) ?? s;
     const touched = new Set<Sheet>();
@@ -267,9 +296,32 @@ export class Edits {
     this.write(sheet, row, col, this.inputOf(sheet, row, col, raw));
   }
 
-  /** Delete contents (values and formulas) in a range, keeping formatting. */
+  /**
+   * Link cell `ref` (A1) to `href` (null removes its link) as an undoable step, or as part of the running one. Only
+   * the sheet's hyperlink list and relationships are saved for undo; the workbook isn't rebuilt or recalculated.
+   */
+  setLink(sheet: Sheet, ref: string, href: string | null): void {
+    const path = sheet.ref.path;
+    this.run(() => {
+      // The cell is listed too, so protected-range warnings see the edit.
+      const at = parseCellRef(ref);
+      if (at) this.tx!.cell(sheet, at.row, at.col);
+      this.tx!.link(path);
+      setLink(this.wb.pkg, path, ref, href);
+      return [];
+    });
+  }
+
+  /** Delete contents (values, formulas and cell links) in a range, keeping formatting. */
   clear(sheet: Sheet, r: Rect): void {
     this.run(() => {
+      const path = sheet.ref.path;
+      for (const ref of linksOf(this.wb.pkg, path).keys()) {
+        const at = parseCellRef(ref);
+        if (!at || !contains(r, at.row, at.col)) continue;
+        this.tx!.link(path);
+        setLink(this.wb.pkg, path, ref, null);
+      }
       const changes: Change[] = [];
       for (const c of sheet.cellsIn(r)) {
         if (c.value === null && c.formula === undefined) continue;

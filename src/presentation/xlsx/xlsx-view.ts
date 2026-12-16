@@ -12,7 +12,9 @@ import { Sheet, Workbook } from "../../domain/xlsx/workbook-model";
 import { Edits } from "../../domain/xlsx/commands";
 import { FormulaSyntaxError } from "../../domain/xlsx/formula";
 import { MAX_COL, MAX_ROW, Rect, cellName, colName, parseCellRef, parseRange, quoteSheet as quoteSheetName, rangeName } from "../../domain/xlsx/references";
-import { linksOf, setLink } from "../../domain/xlsx/links";
+import { linksOf } from "../../domain/xlsx/links";
+import { wikiSuffix } from "../../core/utils/wikilinks";
+import { attachNoteSuggest, isVaultLink, makeWikiLink, noteLinkDialog, openVaultLink } from "../common/vault-links";
 import { adjustDecimals, formatGeneral, formatValue, parseInput } from "../../domain/xlsx/number-format";
 import { BorderStyle, StyleChange } from "../../domain/xlsx/styles";
 import { Clip, copyRange, pasteClip, pasteText } from "../../domain/xlsx/clipboard";
@@ -325,6 +327,7 @@ export class XlsxView extends FileView {
       imageUrl: (path) => this.imageUrl(path),
       conditional: (row, col) => this.withLink(row, col, this.conditional(this.sheet, row, col)),
       openLink: (row, col) => this.openLink(row, col),
+      noteLink: (row, col) => isVaultLink(this.app, this.links().get(cellName(row, col))),
       editLink: () => void this.editLink(),
       sparklines: () => this.sparklines(this.sheet),
       dropdown: (row, col) => validationAt(this.sheet, row, col)?.type === "list",
@@ -349,6 +352,8 @@ export class XlsxView extends FileView {
       const next = SHEET_ZOOMS[current - Math.sign(event.deltaY)];
       if (next) this.setZoom(next);
     }, { passive: false });
+    // [[ in a cell lists vault notes; choosing one writes the link at once.
+    attachNoteSuggest(this.app, this.grid.input, () => this.file?.path ?? "", () => this.grid?.commitEdit());
     this.grid.readOnly = this.grid.input.readOnly = this.formulaInput.readOnly = this.settings.readOnly;
     if (this.savedZoom() !== "1") this.grid.setZoom(Number(this.savedZoom()));
     const bottom = this.contentEl.createDiv({ cls: "xlsx-bottom" });
@@ -546,10 +551,11 @@ export class XlsxView extends FileView {
     return { ...(cf ?? {}), color: this.theme === "dark" ? "#8AB4F8" : "#1155CC", underline: true };
   }
 
-  /** Ctrl+click: a web address opens in the browser, a place in the workbook is shown. */
+  /** Ctrl+click: a vault note opens in Obsidian, a web address in the browser, a place in the workbook is shown. */
   private openLink(row: number, col: number): boolean {
     const link = this.links().get(cellName(row, col));
     if (!link) return false;
+    if (openVaultLink(this.app, this.file?.path ?? "", link)) return true;
     if (!link.startsWith("#")) {
       window.open(link);
       return true;
@@ -569,12 +575,18 @@ export class XlsxView extends FileView {
     if (!this.grid || !this.edits) return;
     const { row, col } = this.grid.active;
     const ref = cellName(row, col);
-    const url = await promptText(this.app, "Link address (empty removes the link)", this.links().get(ref) ?? "https://");
-    if (url === null || !this.edits) return;
-    const href = url.trim() && url.trim() !== "https://" ? url.trim() : null;
-    const cell = this.sheet.at(row, col);
-    if (href && (!cell || cell.value === null || cell.value === "")) this.change(() => this.edits!.input(this.sheet, row, col, href));
-    this.change(() => this.edits!.structural(() => setLink(this.edits!.wb.pkg, this.sheet.ref.path, ref, href)));
+    const sheet = this.sheet;
+    const result = await noteLinkDialog(this.app, this.file?.path ?? "", this.links().get(ref) ?? "");
+    if (result === undefined || !this.edits || this.sheet !== sheet) return;
+    const href = result?.href ?? null;
+    const cell = sheet.at(row, col);
+    const empty = !cell || cell.value === null || cell.value === "";
+    // An empty cell shows the note's name or the address; text and link are one undo step.
+    this.change(() => this.edits!.run(() => {
+      if (href && empty) this.edits!.writeInput(sheet, row, col, `'${result?.label ?? href}`);
+      this.edits!.setLink(sheet, ref, href);
+      return href && empty ? [{ sheet, row, col }] : [];
+    }));
     this.grid.render();
   }
 
@@ -589,15 +601,25 @@ export class XlsxView extends FileView {
 
   private commit(row: number, col: number, raw: string): boolean {
     const sheet = this.sheet;
+    // A cell holding just [[Note]] becomes the note's name, linked to it (one undo step).
+    const typed = wikiSuffix(raw);
+    const wiki = typed?.complete && typed.start === 0 ? makeWikiLink(this.app, this.file?.path ?? "", typed.query) : null;
     const rule = validationAt(sheet, row, col);
     if (rule?.reject && !raw.startsWith("=") && rule.type !== "custom") {
       // Refused before it's written: the editor stays open, as in Sheets.
-      if (!checkValue(rule, parseInput(raw, this.wb.date1904).value, sheet, row, col, this.evaluator(sheet))) {
+      if (!checkValue(rule, parseInput(wiki ? `'${wiki.label}` : raw, this.wb.date1904).value, sheet, row, col, this.evaluator(sheet))) {
         new Notice(this.invalidMessage(rule));
         return false;
       }
     }
-    if (!this.change(() => this.edits!.input(sheet, row, col, raw))) return false;
+    const edit = wiki
+      ? () => this.edits!.run(() => {
+        this.edits!.writeInput(sheet, row, col, `'${wiki.label}`);
+        this.edits!.setLink(sheet, cellName(row, col), wiki.href);
+        return [{ sheet, row, col }];
+      })
+      : () => this.edits!.input(sheet, row, col, raw);
+    if (!this.change(edit)) return false;
     // A custom formula (or a formula's result) can only be checked once the value is in place.
     if (rule?.reject && (raw.startsWith("=") || rule.type === "custom") && !checkValue(rule, sheet.at(row, col)?.value ?? null, sheet, row, col, this.evaluator(sheet))) {
       this.undo();
@@ -2136,6 +2158,9 @@ export class XlsxView extends FileView {
     this.nameBox.addEventListener("focus", () => this.nameBox.select());
     bar.createSpan({ cls: "xlsx-fx", text: "fx" });
     this.formulaInput = bar.createEl("textarea", { cls: "xlsx-formula-input", attr: { rows: "1", "aria-label": "Formula bar", spellcheck: "false" } });
+    attachNoteSuggest(this.app, this.formulaInput, () => this.file?.path ?? "", () => {
+      if (this.grid?.commitEdit()) this.grid.focusGrid();
+    });
     this.formulaInput.addEventListener("input", () => this.grid?.setEditText(this.formulaInput.value));
     this.formulaInput.addEventListener("focus", () => {
       if (this.grid && !this.grid.edit) this.grid.setEditText(this.formulaInput.value);

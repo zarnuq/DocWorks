@@ -108,6 +108,19 @@ describe("Slideshow", () => {
     open.mockRestore();
   });
 
+  it("hands links the app opens itself (vault notes) to the deck and ends the show", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const opened: string[] = [];
+    const href = "obsidian://open?vault=notes&file=Plan.md";
+    show = new Slideshow({ ...deck(), openLink: (h) => (opened.push(h), h.startsWith("obsidian:")), render: (host) => (host.innerHTML = `<span data-link="${href}">note</span>`) }, 0, exit);
+    show.open();
+    overlay().querySelector<HTMLElement>("[data-link]")!.click();
+    expect(opened).toEqual([href]);
+    expect(open).not.toHaveBeenCalled();
+    expect(document.querySelector(".dw-show")).toBeNull();
+    open.mockRestore();
+  });
+
   it("says so when a slide has no notes", () => {
     show = new Slideshow({ ...deck(), notes: () => "" }, 0, exit);
     show.open();

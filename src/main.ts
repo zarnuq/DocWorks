@@ -1,6 +1,7 @@
 import { addExportToMenu, addNoteExportToMenu, exportNoteToDocx } from "./presentation/common/export-note";
 import { exportDocxFile } from "./presentation/common/export-markdown";
 import { registerEmbeds } from "./presentation/common/embeds";
+import { OfficeLinkIndex, showOfficeBacklinks } from "./presentation/common/office-backlinks";
 import { canExportPdf } from "./presentation/common/pdf";
 import { OfficeSearchView, VIEW_TYPE_SEARCH } from "./presentation/common/office-search";
 import { registerCellValues } from "./presentation/common/cell-values";
@@ -72,6 +73,18 @@ export default class DocWorksPlugin extends Plugin {
     // Search inside the same file types, in a side panel.
     this.registerView(VIEW_TYPE_SEARCH, (leaf: WorkspaceLeaf) => new OfficeSearchView(leaf, () => kinds));
     this.addCommand({ id: "search-office-files", name: "Search in documents, presentations and spreadsheets", callback: () => void this.openSearch() });
+    // Office files whose note links ([[Note]] typed in them) point at a note: read when asked, never at startup.
+    const officeLinks = new OfficeLinkIndex(this.app, () => kinds);
+    this.addCommand({
+      id: "office-backlinks",
+      name: "Show documents, presentations and spreadsheets linking to this note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (file?.extension !== "md") return false;
+        if (!checking) void showOfficeBacklinks(this.app, officeLinks, file);
+        return true;
+      },
+    });
     this.app.workspace.onLayoutReady(() => this.nameBackgroundTabs());
 
     for (const [id, name, fromStart] of [
@@ -101,8 +114,10 @@ export default class DocWorksPlugin extends Plugin {
     });
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file, source) => {
-        if (file instanceof TFile && file.extension === "md")
+        if (file instanceof TFile && file.extension === "md") {
           addNoteExportToMenu(menu, this.app, file);
+          menu.addItem((item) => item.setTitle("Office files linking here").setIcon("links-coming-in").onClick(() => void showOfficeBacklinks(this.app, officeLinks, file)));
+        }
         if (file instanceof TFile && kindOfExtension(file.extension) === "docx" && source !== "more-options")
           addExportToMenu(menu, "Export to Markdown", () => void this.exportWordNote(file));
       })

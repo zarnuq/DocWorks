@@ -783,6 +783,159 @@ def test_pptx_equation():
 
 # ---------------------------------------------------------------- runner
 
+NOTE = 'dwguitarget'  # a note made for the run, so suggestions don't depend on the vault's own notes
+R_NS = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+
+
+def note_target():
+    """Setup: a note with a heading in the run folder, indexed by Obsidian."""
+    path = f'{RUN}/{NOTE}.md'
+    if not (VAULT / path).exists():
+        (VAULT / path).write_text('# Goals\n\nText.\n')
+    wait(lambda: ev(f'(app.metadataCache.getFileCache(app.vault.getAbstractFileByPath({json.dumps(path)}) ?? {{}})?.headings ?? []).length'),
+         f'{path} indexed')
+    return path
+
+
+def watch_long_tasks():
+    """Setup: record main-thread tasks over 50 ms from now on (typing must not stall)."""
+    ev('(window.__dwLong = [], window.__dwObs?.disconnect(), window.__dwObs = new PerformanceObserver((l) => window.__dwLong.push(...l.getEntries().map((e) => Math.round(e.duration)))), window.__dwObs.observe({ type: "longtask" }), 1)')
+
+
+def long_tasks():
+    return ev('window.__dwLong ?? []')
+
+
+def suggestion_shown(title):
+    wait(lambda: ev('document.querySelector(".dw-note-suggest .is-selected .suggestion-title")?.textContent') == title, f'note suggestion {title}')
+
+
+def rel_targets(file, rels_part):
+    return {r.get('Id'): r.get('Target') for r in ET.fromstring(zipfile.ZipFile(file).read(rels_part))}
+
+
+def reveal(path):
+    """Setup: show a file's row in the explorer; returns its centre."""
+    ev('(() => { const leaf = app.workspace.getLeavesOfType("file-explorer")[0]; app.workspace.revealLeaf(leaf); '
+       f'leaf.view.revealInFolder(app.vault.getAbstractFileByPath({json.dumps(path)})); return 1; }})()')
+    desk('wait-idle')
+    return at(f'document.querySelector({json.dumps(f".nav-file-title[data-path={json.dumps(path)}]")})', f'{path} in the explorer')
+
+
+def test_docx_note_link():
+    """[[ in a document lists notes, Enter links the chosen one, Ctrl+click opens it, and the note lists the document."""
+    note = note_target()
+    path = f'{RUN}/sample.docx'
+    open_file(path, 'doc-works-docx-view')
+    caret_after('after tab')
+    watch_long_tasks()
+    desk('type', '--', ' see [[dwguitar')
+    suggestion_shown(NOTE)
+    shot('docx-note-suggest')
+    desk('key', 'Return')
+    desk('type', '--', '!')
+
+    def link(file):
+        rels = rel_targets(file, 'word/_rels/document.xml.rels')
+        for h in body_of(file).iter(f'{W}hyperlink'):
+            target = rels.get(h.get(f'{R_NS}id'), '')
+            if 'obsidian://open' in target and target.endswith(f'{NOTE}.md'):
+                return h, target
+        return None
+    h, target = saved(path, link, 'a hyperlink to the note')
+    assert ''.join(t.text or '' for t in h.iter(f'{W}t')) == NOTE
+    para = next(p for p in body_of(VAULT / path).iter(f'{W}p') if NOTE in ''.join(x.text or '' for x in p.iter(f'{W}t')))
+    text = ''.join(t.text or '' for t in para.iter(f'{W}t'))
+    assert text.endswith(f'see {NOTE}!') and '[[' not in text, text
+    slow = [d for d in long_tasks() if d > 100]
+    assert not slow, f'typing stalled the app: {slow} ms'
+    # A plain click on the link: the note opens in a new tab, the document keeps its own.
+    click(*at(f"document.querySelector('.workspace-leaf.mod-active a.docx-link[href*={NOTE}]')", 'note link drawn'))
+    wait(lambda: ev('app.workspace.getActiveFile()?.path') == note, 'note opened')
+    assert ev(f'app.workspace.getLeavesOfType("doc-works-docx-view").some((l) => l.view.file?.path === {json.dumps(path)})'), 'document tab kept'
+    # The note's file menu lists the documents linking to it.
+    x, y = reveal(note)
+    desk('move', str(round(x)), str(round(y)))
+    desk('click', 'right')
+    start = time.monotonic()
+    click_el(by_text('.menu .menu-item-title', 'Office files linking here'), 'menu item')
+    wait(lambda: ev(f'[...document.querySelectorAll(".prompt .suggestion-item")].some((e) => e.textContent.includes({json.dumps(path)}))'), 'the document listed')
+    listed = time.monotonic() - start
+    shot('office-backlinks')
+    assert listed < 5, f'listing took {listed:.1f}s'
+    desk('key', 'Return')
+    wait(lambda: ev('app.workspace.getActiveFile()?.path') == path, 'document opened from the list')
+
+
+def test_xlsx_note_link():
+    """[[ in a cell lists notes; Enter writes the note's name, linked."""
+    note_target()
+    path = f'{RUN}/libreoffice-budget.xlsx'
+    open_file(path, 'doc-works-xlsx-view')
+    select_range('K40')
+    watch_long_tasks()
+    desk('type', '--', '[[dwguitar')
+    suggestion_shown(NOTE)
+    shot('xlsx-note-suggest')
+    desk('key', 'Return')
+
+    def link(file):
+        z = zipfile.ZipFile(file)
+        for name in z.namelist():
+            if not re.match(r'xl/worksheets/sheet\d+\.xml$', name):
+                continue
+            sheet = ET.fromstring(z.read(name))
+            for h in sheet.iter(f'{X}hyperlink'):
+                if h.get('ref') == 'K40':
+                    rels = rel_targets(file, name.replace('worksheets/', 'worksheets/_rels/') + '.rels')
+                    return rels.get(h.get(f'{R_NS}id'))
+        return None
+    target = saved(path, link, 'K40 linked')
+    assert target.startswith('obsidian://open') and target.endswith(f'{NOTE}.md'), target
+    assert ev('app.workspace.getMostRecentLeaf().view.sheet.at(39, 10)?.value') == NOTE
+    slow = [d for d in long_tasks() if d > 100]
+    assert not slow, f'typing stalled the app: {slow} ms'
+    shot('xlsx-note-link')
+    # Double-clicking the linked cell opens the note in a new tab instead of editing the cell.
+    x, y = at('document.querySelector(".workspace-leaf.mod-active .xlsx-active")', 'active cell K40')
+    desk('move', str(round(x)), str(round(y)))
+    desk('click', 'left')  # agent-desk has no double-click: two clicks inside the double-click time
+    desk('click', 'left')
+    wait(lambda: ev('app.workspace.getActiveFile()?.path') == f'{RUN}/{NOTE}.md', 'note opened from the cell')
+
+
+def test_pptx_note_link():
+    """A [[Note#Heading]] typed into slide text becomes the linked name; text typed after it isn't linked."""
+    note_target()
+    # Its own copy: other tests add shapes over the shared sample's title.
+    path = f'{RUN}/note-link.pptx'
+    shutil.copy2(REPO / 'tests/fixtures/sample.pptx', VAULT / path)
+    indexed(path)
+    open_file(path, 'doc-works-pptx-view')
+    x, y, *_ = center('.pptx-text', pick='largest')
+    click(x, y)
+    wait(lambda: ev('document.activeElement?.matches(".pptx-text[contenteditable=true]")'), 'title in text edit')
+    desk('key', 'Ctrl+End')
+    desk('type', '--', f' [[{NOTE}#Goals]]')
+    desk('type', '--', ' end')
+    shot('pptx-note-link')
+    desk('key', 'Escape')
+
+    def link(file):
+        rels = rel_targets(file, 'ppt/slides/_rels/slide1.xml.rels')
+        slide = ET.fromstring(zipfile.ZipFile(file).read('ppt/slides/slide1.xml'))
+        for r in slide.iter(f'{A}r'):
+            hl = r.find(f'{A}rPr/{A}hlinkClick')
+            if hl is not None and 'obsidian://open' in rels.get(hl.get(f'{R_NS}id'), ''):
+                return r.find(f'{A}t').text, rels[hl.get(f'{R_NS}id')], slide
+        return None
+    text, target, slide = saved(path, link, 'a slide run linked to the note')
+    assert text == f'{NOTE} > Goals', text
+    assert target.endswith(f'{NOTE}.md%23Goals'), target
+    texts = [''.join(t.text or '' for t in p.iter(f'{A}t')) for p in slide.iter(f'{A}p')]
+    assert any(t.endswith(f'{NOTE} > Goals end') for t in texts), texts
+
+
 def setup():
     status = json.loads(desk('status', '--json'))
     if not status.get('running') or status.get('paused'):
